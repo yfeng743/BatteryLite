@@ -41,7 +41,9 @@ Matches 52 built-in + external (`catalog/protocols.conf`) rules, writes only det
 
 ### Steady-State Memory & Size
 
-Measured on Windows 10 x64 after opening/closing the card and completing multiple background poll cycles: ~1.0–1.8 MB private working set (~3.3 MB total working set), 0% CPU at idle.
+Measured on Windows 10 x64 after opening/closing the card and completing multiple 30s background poll cycles (steady state, not an instant post-trim trough):
+- **Standard (`BatteryLite.exe`)**: **`1.12 MB`** private working set (`4.12 MB` total WS, `3.38 MB` commit), `0% CPU` / `0% GPU` at idle.
+- **BLE Edition (`BatteryLite-BLE.exe`)**: When no BLE side-channel gamepad is connected, WinRT is never loaded and both editions sit virtually identical (`0.1–0.2 MB` variance is normal Windows working-set paging). With a BLE side-channel gamepad online and the WinRT Bluetooth stack loaded, steady-state private working set is **`1.51 MB`** (`4.82 MB` total WS, `4.20 MB` commit).
 
 ![Steady-State Memory Footprint](docs/images/memory-usage.png)
 
