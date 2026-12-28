@@ -2,82 +2,91 @@
 
 [简体中文](README.md) | English
 
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-0078D6)](#)
-[![Language](https://img.shields.io/badge/C%2B%2B-C%2B%2B20%20Pure%20Win32-00599C)](#)
-[![Dependencies](https://img.shields.io/badge/Dependencies-0%20Third--Party%20DLLs-22C55E)](#)
-[![License](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
+A lightweight Windows 10 / 11 system-tray battery monitor for wireless mice, gamepads, headsets, and keyboards. Built with C++20 and pure Win32 / GDI+, statically linked with no third-party DLLs.
 
-An ultra-lightweight Windows 10 / Windows 11 system-tray battery monitor for wireless mice, gamepads, headsets, and keyboards — written in **C++20 + pure Win32 + GDI+ layered windows**, fully statically linked with **zero third-party DLLs** (~450 KB binary, **~1.0–2.0 MB** steady-state Task Manager private working set / ~3.3 MB total working set).
+BatteryLite splits hardware discovery from the background tray app: run `BatteryLite-Setup` once to detect your peripherals and write only the matched entries into `devices.conf`. After that, the tray process polls only your own devices, sitting around **1–2 MB** in Task Manager (private working set) with a ~450 KB single executable.
 
-BatteryLite separates heavy hardware discovery (`BatteryLite-Setup`) from the always-on tray daemon (`BatteryLite`). All 2.4G HID and BLE side-channel protocols run **100% on-demand** strictly for devices recorded in your machine-specific `devices.conf`.
+## Editions
 
----
+| Edition | Files | Size | Notes |
+| :--- | :--- | :---: | :--- |
+| **Standard** | `BatteryLite.exe`<br>`BatteryLite-Setup.exe` | 450 KB<br>456 KB | Pure Win32, no WinRT. Supports Bluetooth, native wireless XInput, and 17 on-demand 2.4G HID protocol engines. |
+| **BLE Side-Channel** | `BatteryLite-BLE.exe`<br>`BatteryLite-Setup-BLE.exe` | 488 KB<br>511 KB | Adds 3 on-demand BLE side-channel engines (`ble_krly`, `ble_keylinker`, `ble_gatt_batt`) for third-party 2.4G XInput gamepads (e.g., EasySMX X5 Pro / X10 / X20) that don't expose battery over USB HID. Polls only while XInput is connected, throttled to 55s and disconnects immediately after reading. |
 
-## Screenshots & Footprint
+## Screenshots
 
 ### Battery Card & Single-Device Detail View
-![Main Battery Card and Single-Device Detail](docs/images/main-card.png)
 
-### 3 High-DPI Tray Icon Styles (4× Supersampled, Dark/Light Taskbar Adaptive)
-![Tray Icon Styles Comparison](docs/images/tray-icons.png)
+Overview card on the left, single-device detail view on the right (click any device ring to inspect details or pin it to the tray). Colors adapt by level (`<=20%` red, `21–30%` amber, `31–99%` green, `100%` white/black by theme), with optional charging animation, free drag, `75%–200%` scaling, and desktop pin mode.
 
-### Pure GDI+ Rounded Custom Context Menu
-![Rounded Custom Context Menu](docs/images/context-menu.png)
+![Battery Card and Single-Device Detail](docs/images/main-card.png)
 
-### BatteryLite-Setup Graphical Discovery Wizard
-![BatteryLite-Setup Graphical Wizard](docs/images/setup-wizard.png)
+### Tray Icon Styles
 
-### Steady-State Memory & Binary Size Benchmark
+Uses a single tray icon by default (pinned device or lowest online battery), or per-device icons via the context menu. Three 4× supersampled styles (**Ring / Number / Battery**) adapt automatically to dark and light taskbars, with non-focus-stealing hover preview.
+
+![Tray Icon Styles](docs/images/tray-icons.png)
+
+### Rounded Context Menu
+
+Custom GDI+ menu with inline toggle pills, 3-way tray icon style switcher, and live Chinese/English switching. Bitmaps are freed as soon as the menu closes.
+
+![Rounded Context Menu](docs/images/context-menu.png)
+
+### Setup Wizard
+
+Matches 52 built-in + external (`catalog/protocols.conf`) rules, writes only detected devices to `devices.conf`, safely probes unlisted HID devices (with manual confirmation), and exports zero-write HID Report ID fingerprints for unsupported peripherals.
+
+![Setup Wizard](docs/images/setup-wizard.png)
+
+### Steady-State Memory & Size
+
+Measured on Windows 10 x64 after opening/closing the card and completing multiple background poll cycles: ~1.0–1.8 MB private working set (~3.3 MB total working set), 0% CPU at idle.
+
 ![Steady-State Memory Footprint](docs/images/memory-usage.png)
-
----
-
-## Two Standalone Editions
-
-| Edition | Binaries | Size | Best For |
-| :--- | :--- | :---: | :--- |
-| **Standard Edition** | `BatteryLite.exe`<br>`BatteryLite-Setup.exe` | ~450 KB<br>~456 KB | Pure Win32, zero WinRT dependencies. Supports Bluetooth (HFP + BLE GATT), native wireless XInput (`xinput1_4.dll`), and **17 on-demand 2.4G HID protocol engines** (52 catalog rules). |
-| **BLE Side-Channel Edition** | `BatteryLite-BLE.exe`<br>`BatteryLite-Setup-BLE.exe` | ~488 KB<br>~511 KB | Everything in Standard plus **3 on-demand concurrent BLE side-channel engines** (`ble_krly`, `ble_keylinker`, `ble_gatt_batt`) to read real-time battery from third-party 2.4G XInput gamepads (e.g., EasySMX X5 Pro / X10 / X20) while staying in 2.4G XInput mode. |
-
----
-
-## Highlights
-
-- **Tiny Footprint**: Zero `.NET`, zero WebView2, zero Direct2D/D3D11, zero `libwinpthread` (uses native Win32 `SRWLOCK` / `CONDITION_VARIABLE` / `CreateThread`), `-fno-exceptions -fno-rtti`.
-- **Clean Tray & 3 High-DPI Icon Styles**: Single compact tray icon by default (or per-device icons), switchable inline between **Ring**, **Number**, and **Battery** styles, with **tray hover preview** (no focus steal).
-- **Modern Layered Battery Card & Rounded Context Menu**: Auto Dark/Light theme, color-coded tiers (`<=20%` red, `21–30%` amber, `31–99%` green, `100%` theme white/black), optional 30 FPS charging animation, single-device detail view with tray pinning, free drag, `75%–200%` vector zoom, and desktop widget pin mode.
-- **Graphical Setup Wizard (`BatteryLite-Setup`)**: Scans Bluetooth, XInput, 2.4G HID (52 built-in + external rules in `catalog/protocols.conf`), safe auto-probe, and one-click zero-write HID fingerprint export for reporting unsupported devices.
-- **Bilingual UI**: Automatic Simplified Chinese & English detection with live switching from the tray menu.
-
----
 
 ## Quick Start
 
-1. Download `BatteryLite-v1.0.0-win64.zip` (or `BatteryLite-BLE-v1.0.0-win64.zip` for 2.4G XInput gamepads with BLE side-channels).
-2. Plug in your 2.4G receivers, wake your wireless peripherals, and run **`BatteryLite-Setup.exe`** (or **`BatteryLite-Setup-BLE.exe`**) once to generate your tailored `devices.conf`.
-3. Click **Launch BatteryLite** (or run `BatteryLite.exe` / `BatteryLite-BLE.exe`).
+1. Download and extract a ZIP from [Releases](https://github.com/yfeng743/BatteryLite/releases).
+2. Plug in your 2.4G receivers, wake your devices, and run **`BatteryLite-Setup.exe`** (or **`BatteryLite-Setup-BLE.exe`** with Windows Bluetooth turned on — no pairing needed).
+3. Click the launch button at the bottom of the wizard to start the tray monitor.
 
----
+## Supported Protocols (Sorted by Brand Recognition)
+
+- **Always On**:
+  - **Bluetooth**: Classic HFP and BLE GATT via Windows APIs.
+  - **Native Wireless XInput**: Dynamically loaded `xinput1_4.dll`.
+- **On-Demand 2.4G HID (17 engines, active only when written to `devices.conf`)**:
+  - **Logitech** (`hidpp20`) — Lightspeed / Bolt / Unifying mice, keyboards, headsets
+  - **Razer** (`razer`) — Wireless mice & keyboards (90-byte protocol)
+  - **Sony PlayStation** (`sony_pad`) — DualSense / DualShock 4 (including DS4-mode dongles)
+  - **Nintendo** (`switch_pro`) — Switch Pro (including Switch-mode dongles)
+  - **ASUS ROG** (`asus_rog`) — ROG wireless keyboards & mice
+  - **SteelSeries** (`steelseries_mouse`, `steelseries_headset`) — Aerox / Rival / Prime, Arctis / Nova
+  - **Corsair** (`corsair_headset`) — VOID / HS70 / HS80 / Virtuoso
+  - **HyperX** (`hyperx_headset`) — Cloud Alpha / II / III / Flight
+  - **GameSir** (`gamesir_24g`) — 2.4G dongles
+  - **BETOP** (`betop_24g`) — 2.4G gamepads
+  - **ATK / VXE / VGN / WLMouse & CompX OEMs** (`hid_query`, `hid_feature`) — Generic single-packet HID query/feature devices
+  - **MCHOSE** (`mchose_v3`, `mchose_legacy`) — A7 V3 series & legacy wireless peripherals
+  - **RAWM / SADES** (`rawm`) — Nordic ESB wireless mice
+  - **Standard USB-IF HID** (`hid_std_batt`) — Standard HID Battery Page devices
+- **On-Demand BLE Side-Channel (BLE edition only, 3 engines)**:
+  - `ble_krly` (QMacro / EasySMX X5 Pro, X10), `ble_keylinker`, `ble_gatt_batt` (`0x180F`).
 
 ## Building from Source
 
-Requires Windows 10/11 and MinGW-w64 GCC with C++20 support (e.g., MSYS2 UCRT64 or WinLibs):
+Requires Windows 10/11 and MinGW-w64 GCC (`g++` with C++20 support, e.g., MSYS2 UCRT64 or WinLibs):
 
 ```bat
 build.bat
 ```
 
-CLI options:
-- `BatteryLite.exe --demo [--lang=en|--lang=zh]` — interactive UI showcase
-- `BatteryLite.exe --probe` — print live hardware battery probe log
-- `BatteryLite-Setup.exe --auto [--deep-probe] [--dump-feedback]` — headless setup & diagnostics
-
----
-
-## Requesting Support for a New Device
-
-Run `BatteryLite-Setup.exe`, click **Copy Report** in the unrecognized device feedback box, and submit it via **Issues → Device Support Request**. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for adding rules directly to [`catalog/protocols.conf`](catalog/protocols.conf).
+CLI flags:
+- `BatteryLite.exe --demo [--lang=en|--lang=zh]`
+- `BatteryLite.exe --probe`
+- `BatteryLite-Setup.exe --auto [--deep-probe] [--dump-feedback]`
 
 ## License
 
-Released under the [MIT License](LICENSE).
+[MIT License](LICENSE)

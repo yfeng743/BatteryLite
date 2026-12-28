@@ -1,35 +1,24 @@
-# Contributing to BatteryLite
+# 参与贡献 / Contributing
 
-Thank you for helping expand **BatteryLite**'s wireless device compatibility!
+欢迎提交未收录设备的反馈报告，或者直接补充 `catalog/protocols.conf` 里的设备规则。
 
-## 1. Submitting an Unrecognized Device (No Coding Required)
+## 1. 提交未收录设备（无需写代码）
 
-If your 2.4G mouse, headset, keyboard, or gamepad is not yet recognized:
+1. 插好 2.4G 接收器并唤醒设备。
+2. 运行 `BatteryLite-Setup.exe`（2.4G XInput 手柄请运行 `BatteryLite-Setup-BLE.exe`）。
+3. 在窗口底部的反馈区点击 **「一键复制反馈报告 / Copy Report」**（命令行也可运行 `BatteryLite-Setup.exe --auto --dump-feedback`）。
+4. 新建一个 [Device Support Request](.github/ISSUE_TEMPLATE/device-request.yml) Issue，粘贴完整报告并写明品牌型号与官方驱动里看到的当前电量。
 
-1. Plug in your 2.4G receiver and wake the device.
-2. Run `BatteryLite-Setup.exe` (or `BatteryLite-Setup-BLE.exe` for 2.4G XInput gamepads).
-3. Scroll to the **Unrecognized Device Feedback** card and click **一键复制反馈报告 / Copy Report**.
-   - Alternatively, run `BatteryLite-Setup.exe --auto --dump-feedback` from a terminal.
-4. Open a **[Device Support Request](.github/ISSUE_TEMPLATE/device-request.yml)** issue on GitHub and paste the copied report block (`----- BEGIN BATTERYLITE DEVICE REPORT -----`) along with your device's exact brand/model and current battery percentage (if known from official software).
+## 2. 给协议库新增规则
 
-## 2. Adding a Rule to the Protocol Catalog
+- 外部规则库在 [`catalog/protocols.conf`](catalog/protocols.conf)，修改后请同步更新 [`src/core/embedded_catalog.hpp`](src/core/embedded_catalog.hpp) 里的内嵌副本。
+- 支持的 2.4G HID 引擎（按品牌知名度排序）：
+  `hidpp20`、`razer`、`sony_pad`、`switch_pro`、`asus_rog`、`steelseries_mouse`、`steelseries_headset`、`corsair_headset`、`hyperx_headset`、`gamesir_24g`、`betop_24g`、`hid_query`、`hid_feature`、`mchose_v3`、`mchose_legacy`、`rawm`、`hid_std_batt`。
+- BLE 侧信道引擎（仅 BLE 版）：`ble_krly`、`ble_keylinker`、`ble_gatt_batt`。
 
-- Declarative community rules live in [`catalog/protocols.conf`](catalog/protocols.conf).
-- When editing `catalog/protocols.conf`, keep the embedded fallback copy in [`src/core/embedded_catalog.hpp`](src/core/embedded_catalog.hpp) synchronized so standalone `BatteryLite-Setup.exe` retains the latest rules even without the external file.
-- Supported 2.4G HID engines:
-  `rawm`, `hid_std_batt`, `hid_query`, `hid_feature`, `hidpp20`, `razer`, `asus_rog`, `mchose_v3`, `mchose_legacy`, `steelseries_mouse`, `steelseries_headset`, `hyperx_headset`, `corsair_headset`, `gamesir_24g`, `betop_24g`, `sony_pad`, `switch_pro`.
-- Supported BLE side-channel engines (`BatteryLite-BLE` only):
-  `ble_krly`, `ble_keylinker`, `ble_gatt_batt`.
+## 3. 本地编译约定
 
-## 3. Building Locally
-
-Requirements: Windows 10/11 + MinGW-w64 GCC (`g++` supporting C++20, e.g. MSYS2 UCRT64 or WinLibs).
-
-```bat
-build.bat
-```
-
-### Code Guidelines
-- Keep **zero third-party DLL dependencies** (Windows system DLLs only, `-static`).
-- Do **not** introduce `<iostream>`, `<sstream>`, exceptions, RTTI, `std::thread`/`std::mutex` (use `src/core/win_sync.hpp`), Direct2D/D3D11, or `AttachThreadInput`.
-- Build must finish with **0 warnings** under `-Wall -Wextra -fno-exceptions -fno-rtti`.
+Windows 10/11 + MinGW-w64 `g++`（C++20）直接运行 `build.bat`。提交代码时请保持：
+- 零第三方 DLL 依赖（`-static`）。
+- 不引入 `<iostream>`、`<sstream>`、异常/RTTI、`std::thread`/`std::mutex`（请用 `src/core/win_sync.hpp`）、Direct2D/D3D11 或 `AttachThreadInput`。
+- 在 `-Wall -Wextra -fno-exceptions -fno-rtti` 下保持 0 警告。
