@@ -47,10 +47,13 @@ struct HidReportFingerprint {
 // - sony_pad            : PlayStation DualSense / DualShock 4（含切换至 DS4 模式的第三方 2.4G 手柄）
 // - mchose_v3           : 迈从 MCHOSE V3 系列无线鼠标（VID 3837, FF01:0001, 64B Report ID 0x4D）
 // - mchose_legacy       : 迈从/BY 旧版 20B 协议（Command 0x4A）
+// - bytech_mouse        : BY Tech / 迈从 PixArt 鼠标（41E4:1001 G7 Max / 372E, FF00 Feature 0x03）
+// - bytech_8k           : 北盈 8K 键盘接收器（372E:106C AULA HERO 68 / ATK 8K, FF60:0061 20B 0x87）
+// - leadjoy_zhiwan      : LeadJoy / LiteEMF 天剑 Pro / Xeno Pro（4131:830A, FF80:0001 65B MessagePack）
 // - asus_rog            : 华硕 ROG 无线键盘/鼠标（VID 0B05, FF00:0001, 如 ROG FALCHION 193E）
 // - steelseries_mouse   : 赛睿无线鼠标（VID 1038, Aerox / Rival / Prime, 0xD2 / 0x92）
 // - steelseries_headset : 赛睿无线耳机（VID 1038, Arctis / Nova 系列）
-// - hyperx_headset      : 极度未知无线耳机（VID 0951/03F0, Cloud Alpha / II / III / Flight）
+// - hyperx_headset      : 极度未知无线耳机（Cloud II Core/III 66-89、Cloud II 06-FF-BB、Cloud Alpha、Flight）
 // - corsair_headset     : 海盗船无线耳机（VID 1B1C, VOID / HS70 / HS80 / Virtuoso）
 // - switch_pro          : Nintendo Switch Pro 及切至 Switch 模式的第三方 2.4G 手柄（057E:2009）
 // - betop_24g           : 北通 BETOP 无线手柄 2.4G 协议（VID 20BC）

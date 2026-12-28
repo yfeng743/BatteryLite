@@ -13,7 +13,7 @@
 
 - 外部规则库在 [`catalog/protocols.conf`](catalog/protocols.conf)，修改后请同步更新 [`src/core/embedded_catalog.hpp`](src/core/embedded_catalog.hpp) 里的内嵌副本。
 - 支持的 2.4G HID 引擎（按品牌知名度排序）：
-  `hidpp20`、`razer`、`sony_pad`、`switch_pro`、`asus_rog`、`steelseries_mouse`、`steelseries_headset`、`corsair_headset`、`hyperx_headset`、`gamesir_24g`、`betop_24g`、`hid_query`、`hid_feature`、`mchose_v3`、`mchose_legacy`、`rawm`、`hid_std_batt`。
+  `hidpp20`、`razer`、`sony_pad`、`switch_pro`、`asus_rog`、`steelseries_mouse`、`steelseries_headset`、`corsair_headset`、`hyperx_headset`、`gamesir_24g`、`betop_24g`、`hid_query`、`hid_feature`、`mchose_v3`、`mchose_legacy`、`bytech_mouse`、`bytech_8k`、`leadjoy_zhiwan`、`rawm`、`hid_std_batt`。
 - BLE 侧信道引擎（仅 BLE 版）：`ble_krly`、`ble_keylinker`、`ble_gatt_batt`。
 
 ## 3. 本地编译约定

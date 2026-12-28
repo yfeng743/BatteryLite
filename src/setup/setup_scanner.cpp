@@ -38,7 +38,7 @@ bool is_non_peripheral_device(const HidDeviceInfo& info) {
     if (info.vid == 0x17EF && info.pid == 0xF006) return true; // Lenovo EC Fn
     if (info.vid == 0x048D) return true;                       // ITE EC
     if (info.vid == 0x04F3 && info.output_report_len == 0) return true; // ELAN Touchpad
-    if (info.input_report_len == 0 && info.output_report_len == 0) return true;
+    if (info.input_report_len == 0 && info.output_report_len == 0 && info.feature_report_len == 0) return true;
 
     std::string p = wide_to_utf8(info.product);
     if (p.find("MS-ARGB") != std::string::npos ||
@@ -66,6 +66,8 @@ bool requires_live_verify(const DeviceProtocolRule& r) {
            r.engine == "hyperx_headset" ||
            r.engine == "corsair_headset" ||
            r.engine == "mchose_legacy" ||
+           r.engine == "bytech_mouse" ||
+           r.engine == "bytech_8k" ||
            r.engine == "betop_24g" ||
            r.vid == 0x25A7 || r.vid == 0x320F;
 }
@@ -204,6 +206,9 @@ std::string build_developer_feedback_report(const std::vector<HidDeviceInfo>& un
         }
         if (!sample.empty()) {
             out += "      PassiveSample=" + format_hex_bytes(sample) + "\n";
+        }
+        if (u.vid == 0x4131 && u.pid == 0x8008) {
+            out += "      Note=LiteEMF/LeadJoy standby dongle PID (power on gamepad -> 4131:830A and rescan)\n";
         }
     }
 

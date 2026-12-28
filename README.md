@@ -10,7 +10,7 @@ Windows 10 / 11 轻量无线外设电量托盘工具，用 C++20 + 原生 Win32 
 
 | 版本 | 包含文件 | 大小 | 说明 |
 | :--- | :--- | :---: | :--- |
-| **标准版** | `BatteryLite.exe`<br>`BatteryLite-Setup.exe` | 450 KB<br>456 KB | 纯 Win32，不加载 WinRT。适合绝大多数用户，支持通用蓝牙、原生无线 XInput 手柄和 17 套 2.4G HID 协议。 |
+| **标准版** | `BatteryLite.exe`<br>`BatteryLite-Setup.exe` | 450 KB<br>456 KB | 纯 Win32，不加载 WinRT。适合绝大多数用户，支持通用蓝牙、原生无线 XInput 手柄和 20 套 2.4G HID 协议。 |
 | **BLE 增强版** | `BatteryLite-BLE.exe`<br>`BatteryLite-Setup-BLE.exe` | 488 KB<br>511 KB | 在标准版基础上增加并发 BLE 侧信道（`KRLY/QMacro`、`KeyLinker`、手柄 `0x180F`），适合 2.4G XInput 模式下无法走 HID 读电的第三方手柄（例如易速马 X5 Pro / X10 / X20）。仅在检测到 XInput 在线时按 55 秒节流短连读取，读完即断。 |
 
 ## 界面与功能说明
@@ -38,7 +38,7 @@ Windows 10 / 11 轻量无线外设电量托盘工具，用 C++20 + 原生 Win32 
 
 ### Setup 设备检测与配置向导
 
-`BatteryLite-Setup` 内置 52 条常见外设规则（同时支持外置 `catalog/protocols.conf` 扩充）：
+`BatteryLite-Setup` 内置 69 条常见外设规则（同时支持外置 `catalog/protocols.conf` 扩充）：
 - 检测到的蓝牙和原生 XInput 设备直接显示，2.4G HID 与 BLE 侧信道设备按需写入本机 `devices.conf` 并通知主程序热重载。
 - 遇到规则库里未收录的 2.4G 设备，默认先用零写入标准 HID 电池页和强校验协议做安全试探，命中后会给出实测电量由你核对确认后再写入；也可打开「深度试探」扩大范围。
 - 仍然无法识别的设备会在底部生成只读 HID Report ID 指纹与被动采样数据，点击「一键复制反馈报告」即可直接贴到 Issue 请求适配。
@@ -65,7 +65,7 @@ Windows 10 / 11 轻量无线外设电量托盘工具，用 C++20 + 原生 Win32 
   - **通用蓝牙**：Windows 经典蓝牙 HFP 与 BLE GATT（蓝牙耳机、鼠标、键盘、手柄等）。
   - **原生无线 XInput**：动态加载系统 `xinput1_4.dll`，支持 Xbox 无线手柄及原生上报电量的 XInput 手柄。
 
-- **按需启用 2.4G HID（由 Setup 检测到后写入 `devices.conf` 生效，共 17 套引擎）**：
+- **按需启用 2.4G HID（由 Setup 检测到后写入 `devices.conf` 生效，共 20 套引擎）**：
 
 | 品牌 / 类型 | 引擎名 | 覆盖范围示例 |
 | :--- | :--- | :--- |
@@ -76,11 +76,13 @@ Windows 10 / 11 轻量无线外设电量托盘工具，用 C++20 + 原生 Win32 
 | **ASUS ROG 华硕** | `asus_rog` | ROG 无线键盘、鼠标（如 Falchion / Azoth / Omni 接收器） |
 | **SteelSeries 赛睿** | `steelseries_mouse` / `steelseries_headset` | Aerox / Rival / Prime 鼠标、Arctis / Nova 耳机 |
 | **Corsair 海盗船** | `corsair_headset` | VOID / HS70 / HS80 / Virtuoso 无线耳机 |
-| **HyperX 极度未知** | `hyperx_headset` | Cloud Alpha / II / III / Flight 无线耳机 |
+| **HyperX 极度未知** | `hyperx_headset` | Cloud II / Cloud II Core / Cloud III / Cloud Alpha / Flight 无线耳机 |
 | **GameSir 盖世小鸡** | `gamesir_24g` | 盖世小鸡 2.4G 接收器手柄 |
 | **BETOP 北通** | `betop_24g` | 北通 2.4G 手柄 |
-| **ATK / VXE / VGN / WLMouse 等** | `hid_query` / `hid_feature` | CompX 公模无线鼠标及通用单包查询 2.4G 外设 |
-| **MCHOSE 迈从** | `mchose_v3` / `mchose_legacy` | 迈从 A7 V3 系列及旧版无线键鼠 |
+| **ATK / VXE / VGN / WLMouse 等** | `hid_query` / `hid_feature` / `bytech_8k` | CompX 公模鼠标、ATK 8K 键盘（A87/A98/RS8）及通用单包查询外设 |
+| **MCHOSE 迈从** | `mchose_v3` / `bytech_mouse` / `mchose_legacy` | 迈从 A7 V3、G7 Max（41E4:1001）及旧版无线键鼠 |
+| **AULA 狼蛛 / BY Tech 北盈** | `bytech_8k` / `bytech_mouse` | 狼蛛 HERO 68 Air/XS 8K 接收器（372E:106C）、IPI Float / PIAO 等鼠标 |
+| **LeadJoy / LiteEMF** | `leadjoy_zhiwan` | LeadJoy 天剑 Pro / Xeno Pro（4131:830A，唤醒开机后识别） |
 | **RAWM / SADES** | `rawm` | RAWM / 赛德斯 2.4G 无线鼠标（Nordic ESB） |
 | **标准 USB-IF HID** | `hid_std_batt` | 按标准 HID Battery Page 上报电量的 2.4G 外设 |
 

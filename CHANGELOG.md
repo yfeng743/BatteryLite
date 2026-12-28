@@ -1,5 +1,16 @@
 # Changelog
 
+## [v1.0.1] - 2026-12-28
+
+- **新增外设协议支持（规则库扩充至 69 条 / 20 套按需 2.4G HID 引擎）**：
+  - **HyperX Cloud II Core Wireless**（`03F0:0995` / `0795` / `069F`）、**Cloud III Wireless**（`03F0:05B7` / `0C9D` / `0FCC`）`UP=FF13` `66 89` / `66 8A` 协议，以及 **Cloud II Wireless**（`03F0:0696` / `018B`）`06 FF BB` 协议。
+  - **MCHOSE 迈从 G7 Max**（`41E4:1001` / `1003` / `1204`）与 BY Tech 无线鼠标（`372E`）`bytech_mouse` 引擎（`UP=FF00` Feature Report `0x03`）。
+  - **北盈 8K 无线键盘接收器**（`372E:106C` 狼蛛 AULA HERO 68 Air/XS 等，以及 ATK A87/A98/RS8 8K）`bytech_8k` 引擎（`UP=FF60:0061` 20B Report `0x09` 分包 `0x87` + ACK）。
+  - **LeadJoy / LiteEMF 天剑 Pro / Xeno Pro**（`4131:830A`）`leadjoy_zhiwan` 引擎（`UP=FF80:0001` 65B MessagePack 只读查询；严格排除待机态 PID `4131:8008` 零写入并在反馈区给出唤醒提示）。
+- **修复**：
+  - 修复 `BatteryLite-Setup` 此前错误过滤纯 Feature Report HID 接口（`In=0 && Out=0 && Feat>0`）导致 MCHOSE G7 Max `UP=FF00` 通道无法被发现的问题。
+  - 修复 `hid_query` 将未充电且回报 `0%` 的休眠/离线接收器（如 CompX 1K/8K 接收器）误显示为“在线 0%”的问题，改为正确显示离线状态。
+
 ## [v1.0.0] - 2026-12-28
 
 - 首个正式版本，提供标准版（`BatteryLite.exe` / `BatteryLite-Setup.exe`）和 BLE 侧信道版（`BatteryLite-BLE.exe` / `BatteryLite-Setup-BLE.exe`），全静态编译，无第三方 DLL。

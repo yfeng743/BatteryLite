@@ -230,11 +230,17 @@ ProtocolQueryResult run_hid_query_or_feature(const DeviceProtocolRule& rule,
         : static_cast<int>((raw_bat * 100 + rule.bat_max / 2) / rule.bat_max);
     if (scaled < 0 || scaled > 100) return res;
 
+    bool charging = false;
+    if (rule.chg_offset >= 0 && static_cast<size_t>(rule.chg_offset) < resp.size()) {
+        charging = (resp[static_cast<size_t>(rule.chg_offset)] & rule.chg_mask) != 0;
+    }
+    // 多数 2.4G 接收器（如 CompX 1K/8K）在鼠标关机/深睡时仍会回包合法帧头但 bat=0；
+    // 非充电状态下 0% 视为设备离线/休眠，避免误显示在线 0%
+    if (scaled == 0 && !charging) return res;
+
     res.ok = true;
     res.percent = static_cast<uint8_t>(scaled);
-    if (rule.chg_offset >= 0 && static_cast<size_t>(rule.chg_offset) < resp.size()) {
-        res.charging = (resp[static_cast<size_t>(rule.chg_offset)] & rule.chg_mask) != 0;
-    }
+    res.charging = charging;
 
     if (verbose) {
         std::printf("[%s] %s (%04X:%04X) -> %u%% chg=%d\n",
@@ -766,13 +772,106 @@ ProtocolQueryResult run_steelseries_headset(const HidDeviceInfo& info, bool verb
     return res;
 }
 
-// 极度未知 HyperX 无线耳机（Cloud Alpha Wireless / Cloud II·III Wireless / Cloud Flight）
+// 极度未知 HyperX 无线耳机（Cloud II Core / Cloud III / Cloud II / Cloud Alpha / Flight）
 ProtocolQueryResult run_hyperx_headset(const HidDeviceInfo& info, bool verbose) {
     ProtocolQueryResult res;
     HidDevice dev;
     if (!dev.open(info.path, true)) return res;
 
-    // 1. Cloud Alpha Wireless (21 BB 0B)
+    // 1. Cloud II Core Wireless (03F0:0995/0795/069F) & Cloud III Wireless (03F0:05B7/0C9D/0FCC)
+    //    UP=0xFF13 62B/52B: 发送 [66 89] 读电量（byte 4；休眠返回 66 89 00 00 00），[66 8A] 读充电状态
+    if (info.usage_page == 0xFF13 && dev.output_report_len() >= 52) {
+        std::array<uint8_t, 52> pkt{};
+        pkt[0] = 0x66;
+        pkt[1] = 0x89;
+        dev.flush_input(4);
+        if (dev.write(pkt, 200)) {
+            std::vector<uint8_t> r;
+            bool got_level = false;
+            for (int t = 0; t < 6; ++t) {
+                size_t n = dev.read(r, 160);
+                if (n < 5) break;
+                size_t off = (r[0] == 0x66 && r[1] == 0x89) ? 0
+                           : ((n >= 6 && r[1] == 0x66 && r[2] == 0x89) ? 1 : static_cast<size_t>(-1));
+                if (off == static_cast<size_t>(-1) || off + 4 >= n) continue;
+                // 耳机休眠/关机时接收器会回 66 89 00 00 00（偶尔先吐一帧零包再吐真实值），跳过继续等
+                if (r[off + 2] == 0 && r[off + 3] == 0 && r[off + 4] == 0) continue;
+                if (r[off + 4] > 100) return res;
+                res.ok = true;
+                res.percent = r[off + 4];
+                got_level = true;
+                break;
+            }
+            if (got_level) {
+                std::array<uint8_t, 52> cpkt{};
+                cpkt[0] = 0x66;
+                cpkt[1] = 0x8A;
+                if (dev.write(cpkt, 180)) {
+                    for (int t = 0; t < 3; ++t) {
+                        size_t n = dev.read(r, 140);
+                        if (n < 3) break;
+                        size_t off = (r[0] == 0x66 && (r[1] == 0x8A || r[1] == 0x0C)) ? 0
+                                   : ((n >= 4 && r[1] == 0x66 && (r[2] == 0x8A || r[2] == 0x0C)) ? 1 : static_cast<size_t>(-1));
+                        if (off != static_cast<size_t>(-1) && off + 2 < n) {
+                            if (r[off + 2] == 1) { res.charging = true; break; }
+                            if (r[off + 2] == 2) { res.charging = false; break; }
+                        }
+                    }
+                }
+                if (verbose) {
+                    std::printf("[HyperX-6689] %04X:%04X -> %u%% chg=%d\n",
+                                info.vid, info.pid, *res.percent, res.charging ? 1 : 0);
+                }
+                return res;
+            }
+        }
+    }
+
+    // 2. Cloud II Wireless (03F0:0696 / 03F0:018B / 0951:1718): 06 FF BB 02 读电量(byte 7), 06 FF BB 03 读充电(byte 4)
+    if (dev.output_report_len() >= 20) {
+        std::array<uint8_t, 52> pkt{};
+        pkt[0] = 0x06;
+        pkt[1] = 0xFF;
+        pkt[2] = 0xBB;
+        pkt[3] = 0x02;
+        dev.flush_input(4);
+        if (dev.write(pkt, 180)) {
+            std::vector<uint8_t> r;
+            for (int t = 0; t < 4; ++t) {
+                size_t n = dev.read(r, 180);
+                if (n < 8) break;
+                size_t off = (r[0] == 0x06 && r[1] == 0xFF && r[2] == 0xBB && r[3] == 0x02) ? 0
+                           : ((n >= 9 && r[1] == 0x06 && r[2] == 0xFF && r[3] == 0xBB && r[4] == 0x02) ? 1 : static_cast<size_t>(-1));
+                if (off == static_cast<size_t>(-1) || off + 7 >= n) continue;
+                if (r[off + 5] == 0 && r[off + 6] == 0 && r[off + 7] == 0) continue;
+                if (r[off + 7] <= 100) {
+                    res.ok = true;
+                    res.percent = r[off + 7];
+                    std::array<uint8_t, 52> cpkt{};
+                    cpkt[0] = 0x06; cpkt[1] = 0xFF; cpkt[2] = 0xBB; cpkt[3] = 0x03;
+                    if (dev.write(cpkt, 160)) {
+                        for (int k = 0; k < 3; ++k) {
+                            size_t cn = dev.read(r, 140);
+                            if (cn < 5) break;
+                            size_t coff = (r[0] == 0x06 && r[1] == 0xFF && r[2] == 0xBB && r[3] == 0x03) ? 0
+                                        : ((cn >= 6 && r[1] == 0x06 && r[2] == 0xFF && r[3] == 0xBB && r[4] == 0x03) ? 1 : static_cast<size_t>(-1));
+                            if (coff != static_cast<size_t>(-1) && coff + 4 < cn) {
+                                res.charging = (r[coff + 4] == 1);
+                                break;
+                            }
+                        }
+                    }
+                    if (verbose) {
+                        std::printf("[HyperX-Cloud2] %04X:%04X -> %u%% chg=%d\n",
+                                    info.vid, info.pid, *res.percent, res.charging ? 1 : 0);
+                    }
+                    return res;
+                }
+            }
+        }
+    }
+
+    // 3. Cloud Alpha Wireless (21 BB 0B)
     {
         std::array<uint8_t, 32> pkt{};
         pkt[0] = 0x21;
@@ -1199,6 +1298,345 @@ ProtocolQueryResult run_rawm_esb(const HidDeviceInfo& info, bool verbose) {
     return res;
 }
 
+// ---------------------------------------------------------------------------
+// 14. BY Tech / MCHOSE PixArt 鼠标（41E4:1001/1003/1204 G7 Max, 372E BY Tech 鼠标）
+//     UP=0xFF00/0x0001, Feature Report 0x03 (64B): [03 22 50 00 02 4F 81 ...]
+// ---------------------------------------------------------------------------
+ProtocolQueryResult run_bytech_mouse(const HidDeviceInfo& info, bool verbose) {
+    ProtocolQueryResult res;
+    HidDevice dev;
+    if (!dev.open(info.path, true) && !dev.open(info.path, false)) return res;
+
+    std::array<uint8_t, 64> req{};
+    req[0] = 0x03;
+    req[1] = 0x22;
+    req[2] = 0x50;
+    req[3] = 0x00;
+    req[4] = 0x02;
+    req[5] = 0x4F;
+    req[6] = 0x81;
+    if (!dev.set_feature(req)) return res;
+
+    constexpr DWORD waits[] = {20, 40, 40, 40, 40, 260, 260};
+    std::vector<uint8_t> r;
+    for (DWORD w : waits) {
+        Sleep(w);
+        if (!dev.get_feature(r, 0x03) || r.size() < 7) continue;
+        if (r[0] != 0x03 || r[4] != 0x02) continue;
+        if (r[2] == 0x50 && r[5] == 0x4F) continue; // 仍为请求回显，继续等待设备回包
+        uint8_t level = r[6] & 0x7F;
+        if (level >= 1 && level <= 100) {
+            res.ok = true;
+            res.percent = level;
+            res.charging = ((r[6] & 0x80) != 0) && (level < 100);
+            if (verbose) {
+                std::printf("[BYTech-Mouse] %04X:%04X -> %u%% chg=%d\n",
+                            info.vid, info.pid, level, res.charging ? 1 : 0);
+            }
+            return res;
+        }
+    }
+    return res;
+}
+
+// ---------------------------------------------------------------------------
+// 15. 北盈 8K 键盘接收器（372E:106C AULA HERO 68 Air/XS、ATK 8K 373B:1242/1244/1255）
+//     UP=0xFF60/0x0061, 20B Report 0x09 分包协议（CMD 0x87 + 逐帧 ACK + FE 05 推送）
+// ---------------------------------------------------------------------------
+ProtocolQueryResult run_bytech_8k(const HidDeviceInfo& info, bool verbose) {
+    ProtocolQueryResult res;
+    HidDevice dev;
+    if (!dev.open(info.path, true)) return res;
+
+    constexpr uint8_t kRep = 0x09;
+    auto low_sum = [](const uint8_t* p, size_t n) -> uint8_t {
+        uint32_t s = 0;
+        for (size_t i = 0; i < n; ++i) s += p[i];
+        return static_cast<uint8_t>(s & 0xFF);
+    };
+    auto valid_frame = [&](const std::vector<uint8_t>& f) -> bool {
+        if (f.size() < 6 || f[0] != kRep || f[1] != 0x66) return false;
+        size_t len = f[4] & 0x7F;
+        return len <= 14 && f.size() > 5 + len && f[5 + len] == low_sum(f.data() + 1, 4 + len);
+    };
+    auto send_ack = [&](const std::vector<uint8_t>& f) {
+        std::array<uint8_t, 20> ack{};
+        ack[0] = kRep;
+        ack[1] = f[1];
+        ack[2] = f[2];
+        ack[3] = f[3];
+        ack[4] = f[4] & 0x80;
+        ack[5] = static_cast<uint8_t>((ack[1] + ack[2] + ack[3] + ack[4]) & 0xFF);
+        dev.write(ack, 120);
+    };
+    auto parse_level = [&](uint8_t val, uint8_t flags) -> bool {
+        if (val < 1 || val > 100) return false;
+        res.ok = true;
+        if (flags & 0x0F) {
+            res.percent = 100;
+            res.charging = false;
+        } else {
+            res.percent = val;
+            res.charging = (flags & 0xF0) != 0;
+        }
+        return true;
+    };
+    auto parse_frame = [&](const std::vector<uint8_t>& f) -> bool {
+        if (!valid_frame(f)) return false;
+        size_t len = f[4] & 0x7F;
+        if (len < 4 || (f[3] & 0x7F) != 1) return false;
+        if (f[5] == 0xFE && f[6] == 0x05 && f.size() >= 9) {
+            return parse_level(f[7], f[8]);
+        }
+        size_t p = (f[5] == kRep && f[6] == 0x87) ? 6 : 5;
+        if (f.size() > p + 7 && f[p] == 0x87 && f[p + 1] == 0x00 && len >= (p + 8 - 5)) {
+            return parse_level(f[p + 6], f[p + 7]);
+        }
+        return false;
+    };
+    auto take_frame = [&](const std::vector<uint8_t>& f) -> bool {
+        if (!valid_frame(f)) return false;
+        size_t len = f[4] & 0x7F;
+        if (len > 0) send_ack(f);
+        parse_frame(f);
+        return len == 0;
+    };
+
+    // 先消费缓冲区已有推送帧（如 FE 05 实时电量推送）
+    std::vector<uint8_t> f;
+    for (int i = 0; i < 8 && !res.ok; ++i) {
+        if (dev.read(f, 10) == 0) break;
+        take_frame(f);
+    }
+    if (res.ok) return res;
+
+    // 构造 64 字节 0x87 电量查询并拆为 5 包 20B 帧
+    std::array<uint8_t, 64> data{};
+    data[0] = kRep;
+    data[1] = 0x87;
+    data[4] = 0x01;
+    data[63] = static_cast<uint8_t>(0xFF - low_sum(data.data(), 63));
+
+    static uint8_t sync_ctr = 1;
+    for (int attempt = 0; attempt < 2 && !res.ok; ++attempt) {
+        for (uint8_t idx = 0; idx < 5; ++idx) {
+            uint8_t s = (sync_ctr + idx) & 7;
+            size_t off = static_cast<size_t>(idx) * 14;
+            size_t plen = std::min<size_t>(14, data.size() - off);
+            std::array<uint8_t, 20> pkt{};
+            pkt[0] = kRep;
+            pkt[1] = 0x66;
+            pkt[2] = static_cast<uint8_t>(5 | ((s & 4) << 5));
+            pkt[3] = static_cast<uint8_t>((idx + 1) | ((s & 2) << 6));
+            pkt[4] = static_cast<uint8_t>(plen | ((s & 1) << 7));
+            for (size_t k = 0; k < plen; ++k) pkt[5 + k] = data[off + k];
+            pkt[5 + plen] = low_sum(pkt.data() + 1, 4 + plen);
+
+            bool acked = false;
+            for (int tries = 0; tries < 3 && !acked; ++tries) {
+                if (!dev.write(pkt, 150)) break;
+                DWORD dl = GetTickCount() + 150;
+                while (!acked && GetTickCount() < dl) {
+                    DWORD rem = dl - GetTickCount();
+                    if (dev.read(f, std::min<DWORD>(rem, 80)) > 0) {
+                        acked = take_frame(f);
+                    }
+                }
+            }
+        }
+        sync_ctr = static_cast<uint8_t>((sync_ctr + 5) & 7);
+
+        DWORD reply_dl = GetTickCount() + 1200;
+        while (!res.ok && GetTickCount() < reply_dl) {
+            DWORD rem = reply_dl - GetTickCount();
+            if (dev.read(f, std::min<DWORD>(rem, 150)) > 0) take_frame(f);
+        }
+        // ACK 应答的剩余分包，避免接收器重复重传
+        if (res.ok) {
+            DWORD rest_dl = GetTickCount() + 220;
+            while (GetTickCount() < rest_dl) {
+                DWORD rem = rest_dl - GetTickCount();
+                if (dev.read(f, std::min<DWORD>(rem, 60)) == 0) break;
+                take_frame(f);
+            }
+            if (verbose) {
+                std::printf("[BYTech-8K] %04X:%04X -> %u%% chg=%d\n",
+                            info.vid, info.pid, *res.percent, res.charging ? 1 : 0);
+            }
+            return res;
+        }
+    }
+    return res;
+}
+
+// ---------------------------------------------------------------------------
+// 16. LeadJoy / LiteEMF 天剑 Pro / Xeno Pro（4131:830A, UP=0xFF80/0x0001, 65B MessagePack）
+//     严禁向待机态 4131:8008 写入；只读查询 [00 A5 08 CC 81 A1 63 0E 0C ...] ({"c":14})
+// ---------------------------------------------------------------------------
+struct ZhiwanParsed {
+    bool has_cmd = false;
+    int cmd = -1;
+    bool has_err = false;
+    int err = 0;
+    bool has_batt = false;
+    int mb = 0;
+    int sb = 0;
+    bool has_chg = false;
+    bool chg = false;
+};
+
+bool skip_msgpack_value(const uint8_t* d, size_t n, size_t& pos, int depth);
+
+bool parse_msgpack_int(const uint8_t* d, size_t n, size_t& pos, int& out) {
+    if (pos >= n) return false;
+    uint8_t m = d[pos++];
+    if (m <= 0x7F) { out = m; return true; }
+    if (m >= 0xE0) { out = static_cast<int8_t>(m); return true; }
+    if (m == 0xCC && pos < n) { out = d[pos++]; return true; }
+    if (m == 0xCD && pos + 2 <= n) { out = (d[pos] << 8) | d[pos + 1]; pos += 2; return true; }
+    if (m == 0xD0 && pos < n) { out = static_cast<int8_t>(d[pos++]); return true; }
+    if (m == 0xD1 && pos + 2 <= n) { out = static_cast<int16_t>((d[pos] << 8) | d[pos + 1]); pos += 2; return true; }
+    --pos;
+    return false;
+}
+
+bool parse_msgpack_str(const uint8_t* d, size_t n, size_t& pos, std::string& out) {
+    if (pos >= n) return false;
+    uint8_t m = d[pos++];
+    size_t len = 0;
+    if ((m & 0xE0) == 0xA0) len = m & 0x1F;
+    else if (m == 0xD9 && pos < n) len = d[pos++];
+    else { --pos; return false; }
+    if (pos + len > n) return false;
+    out.assign(reinterpret_cast<const char*>(d + pos), len);
+    pos += len;
+    return true;
+}
+
+bool parse_msgpack_map(const uint8_t* d, size_t n, size_t& pos, ZhiwanParsed& out, int depth) {
+    if (depth > 8 || pos >= n) return false;
+    uint8_t m = d[pos++];
+    size_t count = 0;
+    if ((m & 0xF0) == 0x80) count = m & 0x0F;
+    else if (m == 0xDE && pos + 2 <= n) { count = (d[pos] << 8) | d[pos + 1]; pos += 2; }
+    else return false;
+
+    for (size_t i = 0; i < count; ++i) {
+        std::string key;
+        if (!parse_msgpack_str(d, n, pos, key)) {
+            if (!skip_msgpack_value(d, n, pos, depth + 1)) return false;
+            if (!skip_msgpack_value(d, n, pos, depth + 1)) return false;
+            continue;
+        }
+        if (pos >= n) return false;
+        if ((key == "r" || key == "d") && ((d[pos] & 0xF0) == 0x80 || d[pos] == 0xDE)) {
+            if (!parse_msgpack_map(d, n, pos, out, depth + 1)) return false;
+            continue;
+        }
+        if (key == "c") {
+            int v = 0;
+            if (parse_msgpack_int(d, n, pos, v)) { out.has_cmd = true; out.cmd = v; continue; }
+        } else if (key == "e") {
+            int v = 0;
+            if (parse_msgpack_int(d, n, pos, v)) { out.has_err = true; out.err = v; continue; }
+        } else if (key == "mb" || key == "master_battery") {
+            int v = 0;
+            if (parse_msgpack_int(d, n, pos, v)) { out.has_batt = true; out.mb = v; continue; }
+        } else if (key == "sb" || key == "slave_battery") {
+            int v = 0;
+            if (parse_msgpack_int(d, n, pos, v)) { out.has_batt = true; out.sb = v; continue; }
+        } else if (key == "cs" || key == "is_charging") {
+            if (d[pos] == 0xC2) { ++pos; out.has_chg = true; out.chg = false; continue; }
+            if (d[pos] == 0xC3) { ++pos; out.has_chg = true; out.chg = true; continue; }
+            int v = 0;
+            if (parse_msgpack_int(d, n, pos, v)) { out.has_chg = true; out.chg = (v != 0); continue; }
+        }
+        if (!skip_msgpack_value(d, n, pos, depth + 1)) return false;
+    }
+    return true;
+}
+
+bool skip_msgpack_value(const uint8_t* d, size_t n, size_t& pos, int depth) {
+    if (depth > 8 || pos >= n) return false;
+    uint8_t m = d[pos++];
+    if (m <= 0x7F || m >= 0xE0 || m == 0xC0 || m == 0xC2 || m == 0xC3) return true;
+    if ((m & 0xE0) == 0xA0) { size_t l = m & 0x1F; if (pos + l > n) return false; pos += l; return true; }
+    if ((m & 0xF0) == 0x90) { size_t c = m & 0x0F; for (size_t i = 0; i < c; ++i) if (!skip_msgpack_value(d, n, pos, depth + 1)) return false; return true; }
+    if ((m & 0xF0) == 0x80) { size_t c = m & 0x0F; for (size_t i = 0; i < c * 2; ++i) if (!skip_msgpack_value(d, n, pos, depth + 1)) return false; return true; }
+    if (m == 0xCC || m == 0xD0) { if (pos + 1 > n) return false; pos += 1; return true; }
+    if (m == 0xCD || m == 0xD1) { if (pos + 2 > n) return false; pos += 2; return true; }
+    if (m == 0xCE || m == 0xD2 || m == 0xCA) { if (pos + 4 > n) return false; pos += 4; return true; }
+    if (m == 0xCF || m == 0xD3 || m == 0xCB) { if (pos + 8 > n) return false; pos += 8; return true; }
+    if (m == 0xC4 || m == 0xD9) { if (pos >= n) return false; size_t l = d[pos++]; if (pos + l > n) return false; pos += l; return true; }
+    if (m == 0xC5 || m == 0xDA) { if (pos + 2 > n) return false; size_t l = (d[pos] << 8) | d[pos + 1]; pos += 2; if (pos + l > n) return false; pos += l; return true; }
+    if (m == 0xDC) { if (pos + 2 > n) return false; size_t c = (d[pos] << 8) | d[pos + 1]; pos += 2; for (size_t i = 0; i < c; ++i) if (!skip_msgpack_value(d, n, pos, depth + 1)) return false; return true; }
+    if (m == 0xDE) { if (pos + 2 > n) return false; size_t c = (d[pos] << 8) | d[pos + 1]; pos += 2; for (size_t i = 0; i < c * 2; ++i) if (!skip_msgpack_value(d, n, pos, depth + 1)) return false; return true; }
+    return false;
+}
+
+ProtocolQueryResult run_leadjoy_zhiwan(const HidDeviceInfo& info, bool verbose) {
+    ProtocolQueryResult res;
+    // 严禁向 LiteEMF R20 待机态 PID 0x8008 打开或写入
+    if (info.vid == 0x4131 && info.pid == 0x8008) return res;
+    if (info.input_report_len != 65 || info.output_report_len != 65) return res;
+
+    HidDevice dev;
+    if (!dev.open(info.path, true)) return res;
+
+    dev.flush_input(16);
+    std::array<uint8_t, 65> req{};
+    req[0] = 0x00;
+    req[1] = 0xA5;
+    req[2] = 0x08;
+    req[3] = 0xCC;
+    req[4] = 0x81;
+    req[5] = 0xA1;
+    req[6] = 'c';
+    req[7] = 0x0E;
+    req[8] = 0x0C;
+    if (!dev.write(req, 200)) return res;
+
+    std::vector<uint8_t> raw;
+    DWORD dl = GetTickCount() + 750;
+    for (int t = 0; t < 12 && GetTickCount() < dl; ++t) {
+        DWORD rem = dl - GetTickCount();
+        size_t n = dev.read(raw, std::min<DWORD>(rem, 180));
+        if (n < 5) break;
+
+        size_t start = (n == 65 && raw[0] == 0x00) ? 1
+                     : ((raw[0] == 0x00 && n >= 6 && raw[1] == 0xA5) ? 1 : 0);
+        size_t flen_avail = n - start;
+        const uint8_t* f = raw.data() + start;
+        if (flen_avail < 5 || f[0] != 0xA5 || f[2] != 0xCC) continue;
+        size_t flen = f[1];
+        if (flen < 5 || flen > flen_avail) continue;
+
+        uint32_t chk = 0;
+        for (size_t i = 0; i + 1 < flen; ++i) chk += f[i];
+        if ((chk & 0xFF) != f[flen - 1]) continue;
+
+        ZhiwanParsed zp;
+        size_t pos = 0;
+        if (!parse_msgpack_map(f + 3, flen - 4, pos, zp, 0)) continue;
+        if (!zp.has_cmd || zp.cmd != 0x0E) continue;
+        if (zp.has_err && zp.err != 0) continue;
+        if (!zp.has_batt) continue;
+
+        int raw_pct = (zp.sb >= 1 && zp.sb <= 100) ? zp.sb
+                    : ((zp.mb >= 1 && zp.mb <= 100) ? zp.mb : 0);
+        if (raw_pct == 0 && !zp.chg) return res; // 手柄休眠/未连接
+        res.ok = true;
+        if (raw_pct >= 1) res.percent = static_cast<uint8_t>(raw_pct);
+        res.charging = zp.chg;
+        if (verbose) {
+            std::printf("[LeadJoy-Zhiwan] %04X:%04X -> mb=%d sb=%d chg=%d\n",
+                        info.vid, info.pid, zp.mb, zp.sb, zp.chg ? 1 : 0);
+        }
+        return res;
+    }
+    return res;
+}
+
 } // namespace
 
 ProtocolQueryResult query_protocol_rule(const DeviceProtocolRule& rule,
@@ -1214,6 +1652,9 @@ ProtocolQueryResult query_protocol_rule(const DeviceProtocolRule& rule,
     if (rule.engine == "sony_pad")            return run_sony_pad(info, verbose);
     if (rule.engine == "mchose_v3")           return run_mchose_v3(info, verbose);
     if (rule.engine == "mchose_legacy")       return run_mchose_legacy(info, verbose);
+    if (rule.engine == "bytech_mouse")        return run_bytech_mouse(info, verbose);
+    if (rule.engine == "bytech_8k")           return run_bytech_8k(info, verbose);
+    if (rule.engine == "leadjoy_zhiwan")      return run_leadjoy_zhiwan(info, verbose);
     if (rule.engine == "asus_rog")            return run_asus_rog(rule, info, verbose);
     if (rule.engine == "steelseries_mouse")   return run_steelseries_mouse(info, verbose);
     if (rule.engine == "steelseries_headset") return run_steelseries_headset(info, verbose);
@@ -1337,7 +1778,8 @@ AutoProbeMatch auto_probe_unlisted_hid(const HidDeviceInfo& info, bool verbose, 
     }
 
     // 第 2 层仅针对厂商自定义通道（0xFF00+ 或反写 0x00FF），绝不向标准键盘/鼠标输入口写入查询报文
-    if (!is_vendor_up_any_endian(info.usage_page)) {
+    // 同时严禁向 LiteEMF R20 待机态接收器 4131:8008 发送任何试探包
+    if (!is_vendor_up_any_endian(info.usage_page) || (info.vid == 0x4131 && info.pid == 0x8008)) {
         return out;
     }
 

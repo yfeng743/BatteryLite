@@ -10,7 +10,7 @@ BatteryLite splits hardware discovery from the background tray app: run `Battery
 
 | Edition | Files | Size | Notes |
 | :--- | :--- | :---: | :--- |
-| **Standard** | `BatteryLite.exe`<br>`BatteryLite-Setup.exe` | 450 KB<br>456 KB | Pure Win32, no WinRT. Supports Bluetooth, native wireless XInput, and 17 on-demand 2.4G HID protocol engines. |
+| **Standard** | `BatteryLite.exe`<br>`BatteryLite-Setup.exe` | 450 KB<br>456 KB | Pure Win32, no WinRT. Supports Bluetooth, native wireless XInput, and 20 on-demand 2.4G HID protocol engines. |
 | **BLE Side-Channel** | `BatteryLite-BLE.exe`<br>`BatteryLite-Setup-BLE.exe` | 488 KB<br>511 KB | Adds 3 on-demand BLE side-channel engines (`ble_krly`, `ble_keylinker`, `ble_gatt_batt`) for third-party 2.4G XInput gamepads (e.g., EasySMX X5 Pro / X10 / X20) that don't expose battery over USB HID. Polls only while XInput is connected, throttled to 55s and disconnects immediately after reading. |
 
 ## Screenshots
@@ -35,7 +35,7 @@ Custom GDI+ menu with inline toggle pills, 3-way tray icon style switcher, and l
 
 ### Setup Wizard
 
-Matches 52 built-in + external (`catalog/protocols.conf`) rules, writes only detected devices to `devices.conf`, safely probes unlisted HID devices (with manual confirmation), and exports zero-write HID Report ID fingerprints for unsupported peripherals.
+Matches 69 built-in + external (`catalog/protocols.conf`) rules, writes only detected devices to `devices.conf`, safely probes unlisted HID devices (with manual confirmation), and exports zero-write HID Report ID fingerprints for unsupported peripherals.
 
 ![Setup Wizard](docs/images/setup-wizard.png)
 
@@ -58,7 +58,7 @@ Measured on Windows 10 x64 after opening/closing the card and completing multipl
 - **Always On**:
   - **Bluetooth**: Classic HFP and BLE GATT via Windows APIs.
   - **Native Wireless XInput**: Dynamically loaded `xinput1_4.dll`.
-- **On-Demand 2.4G HID (17 engines, active only when written to `devices.conf`)**:
+- **On-Demand 2.4G HID (20 engines, active only when written to `devices.conf`)**:
   - **Logitech** (`hidpp20`) — Lightspeed / Bolt / Unifying mice, keyboards, headsets
   - **Razer** (`razer`) — Wireless mice & keyboards (90-byte protocol)
   - **Sony PlayStation** (`sony_pad`) — DualSense / DualShock 4 (including DS4-mode dongles)
@@ -66,11 +66,13 @@ Measured on Windows 10 x64 after opening/closing the card and completing multipl
   - **ASUS ROG** (`asus_rog`) — ROG wireless keyboards & mice
   - **SteelSeries** (`steelseries_mouse`, `steelseries_headset`) — Aerox / Rival / Prime, Arctis / Nova
   - **Corsair** (`corsair_headset`) — VOID / HS70 / HS80 / Virtuoso
-  - **HyperX** (`hyperx_headset`) — Cloud Alpha / II / III / Flight
+  - **HyperX** (`hyperx_headset`) — Cloud II / Cloud II Core / Cloud III / Cloud Alpha / Flight
   - **GameSir** (`gamesir_24g`) — 2.4G dongles
   - **BETOP** (`betop_24g`) — 2.4G gamepads
-  - **ATK / VXE / VGN / WLMouse & CompX OEMs** (`hid_query`, `hid_feature`) — Generic single-packet HID query/feature devices
-  - **MCHOSE** (`mchose_v3`, `mchose_legacy`) — A7 V3 series & legacy wireless peripherals
+  - **ATK / VXE / VGN / WLMouse & CompX OEMs** (`hid_query`, `hid_feature`, `bytech_8k`) — CompX mice, ATK 8K keyboards, generic single-packet devices
+  - **MCHOSE** (`mchose_v3`, `bytech_mouse`, `mchose_legacy`) — A7 V3, G7 Max (`41E4:1001`), legacy wireless peripherals
+  - **AULA / BY Tech** (`bytech_8k`, `bytech_mouse`) — HERO 68 Air/XS 8K receiver (`372E:106C`), BY Tech mice
+  - **LeadJoy / LiteEMF** (`leadjoy_zhiwan`) — LeadJoy Xeno Pro (`4131:830A`, wake gamepad first)
   - **RAWM / SADES** (`rawm`) — Nordic ESB wireless mice
   - **Standard USB-IF HID** (`hid_std_batt`) — Standard HID Battery Page devices
 - **On-Demand BLE Side-Channel (BLE edition only, 3 engines)**:
