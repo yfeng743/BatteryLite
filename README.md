@@ -10,7 +10,26 @@
 极简、超低内存占用的 Windows 10 / Windows 11 无线外设电量托盘监控软件（C++20 + 纯 Win32 + GDI+ 分层窗口，全静态编译、零第三方 DLL），采用 **“重配置分离，轻常驻运行”** 的双程序按需架构。
 
 > **为什么做 BatteryLite？**  
-> 无线鼠标、手柄、蓝牙耳机往往分属不同品牌，同时常驻多个官方驱动动辄占用数百 MB 内存。BatteryLite 将“设备扫描与协议匹配”剥离给一次性向导 `BatteryLite-Setup`，主程序仅按 `devices.conf` 激活你本机真正拥有的外设协议，后台静默常驻工作集低至 **~1.4–4.3 MB**，单文件仅 **~450 KB**。
+> 无线鼠标、手柄、蓝牙耳机往往分属不同品牌，同时常驻多个官方驱动动辄占用数百 MB 内存。BatteryLite 将“设备扫描与协议匹配”剥离给一次性向导 `BatteryLite-Setup`，主程序仅按 `devices.conf` 激活你本机真正拥有的外设协议，后台稳态常驻内存（任务管理器专用工作集）仅 **~1.0–2.0 MB**（总工作集 ~3.3 MB），单文件仅 **~450 KB**。
+
+---
+
+## 界面与实测预览
+
+### 主电量卡片 & 二级单设备详情页
+![主电量卡片与二级单设备详情页](docs/images/main-card.png)
+
+### 3 套高 DPI 托盘图标样式（4× 超采样，自动适配深浅色任务栏）
+![3 套高 DPI 托盘图标全景对比](docs/images/tray-icons.png)
+
+### 纯 GDI+ 圆角自绘右键菜单
+![纯 GDI+ 圆角自绘右键菜单](docs/images/context-menu.png)
+
+### BatteryLite-Setup 图形化按需定制向导
+![BatteryLite-Setup 图形向导](docs/images/setup-wizard.png)
+
+### 实机稳态内存占用与体积实测
+![实机稳态内存占用与体积实测](docs/images/memory-usage.png)
 
 ---
 

@@ -7,9 +7,28 @@
 [![Dependencies](https://img.shields.io/badge/Dependencies-0%20Third--Party%20DLLs-22C55E)](#)
 [![License](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
 
-An ultra-lightweight Windows 10 / Windows 11 system-tray battery monitor for wireless mice, gamepads, headsets, and keyboards — written in **C++20 + pure Win32 + GDI+ layered windows**, fully statically linked with **zero third-party DLLs** (~450 KB binary, ~1.4–4.3 MB steady-state working set).
+An ultra-lightweight Windows 10 / Windows 11 system-tray battery monitor for wireless mice, gamepads, headsets, and keyboards — written in **C++20 + pure Win32 + GDI+ layered windows**, fully statically linked with **zero third-party DLLs** (~450 KB binary, **~1.0–2.0 MB** steady-state Task Manager private working set / ~3.3 MB total working set).
 
 BatteryLite separates heavy hardware discovery (`BatteryLite-Setup`) from the always-on tray daemon (`BatteryLite`). All 2.4G HID and BLE side-channel protocols run **100% on-demand** strictly for devices recorded in your machine-specific `devices.conf`.
+
+---
+
+## Screenshots & Footprint
+
+### Battery Card & Single-Device Detail View
+![Main Battery Card and Single-Device Detail](docs/images/main-card.png)
+
+### 3 High-DPI Tray Icon Styles (4× Supersampled, Dark/Light Taskbar Adaptive)
+![Tray Icon Styles Comparison](docs/images/tray-icons.png)
+
+### Pure GDI+ Rounded Custom Context Menu
+![Rounded Custom Context Menu](docs/images/context-menu.png)
+
+### BatteryLite-Setup Graphical Discovery Wizard
+![BatteryLite-Setup Graphical Wizard](docs/images/setup-wizard.png)
+
+### Steady-State Memory & Binary Size Benchmark
+![Steady-State Memory Footprint](docs/images/memory-usage.png)
 
 ---
 
