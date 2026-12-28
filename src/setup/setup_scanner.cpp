@@ -1,0 +1,716 @@
+#include "setup/setup_scanner.hpp"
+
+#include "core/embedded_catalog.hpp"
+#include "providers/bluetooth_provider.hpp"
+#include "providers/xinput_provider.hpp"
+#ifdef BL_ENABLE_BLE_SIDECHANNEL
+#include "providers/ble_sidechannel_provider.hpp"
+#endif
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <cstring>
+#include <devpropdef.h>
+#include <set>
+#include <setupapi.h>
+#include <shellapi.h>
+#include <windows.h>
+
+namespace bl::setup {
+
+namespace {
+
+constexpr UINT WM_RELOAD_CONFIG = WM_APP + 11;
+constexpr DEVPROPKEY kPkeyBusReportedDesc = {
+    {0x540B947E, 0x8B40, 0x45BC, {0xA8, 0xA2, 0x6A, 0x0B, 0x89, 0x4C, 0xBD, 0xA2}}, 4};
+constexpr DEVPROPKEY kPkeyFriendlyName = {
+    {0xA45C254E, 0xDF1C, 0x4EFD, {0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0}}, 14};
+
+bool is_vendor_usage_page(uint16_t up) {
+    return up >= 0xFF00 || (up & 0x00FFu) == 0x00FFu;
+}
+
+bool is_non_peripheral_device(const HidDeviceInfo& info) {
+    if (info.vid == 0x0CF2 && info.pid == 0x7750) return true; // MSI MS-ARGB
+    if (info.vid == 0xFFAA && info.pid == 0xAAFF) return true; // Tencent Virtual HID
+    if (info.vid == 0x00FF && info.pid == 0xBACC) return true; // Virtual Multitouch Device
+    if (info.vid == 0x17EF && info.pid == 0xF006) return true; // Lenovo EC Fn
+    if (info.vid == 0x048D) return true;                       // ITE EC
+    if (info.vid == 0x04F3 && info.output_report_len == 0) return true; // ELAN Touchpad
+    if (info.input_report_len == 0 && info.output_report_len == 0) return true;
+
+    std::string p = wide_to_utf8(info.product);
+    if (p.find("MS-ARGB") != std::string::npos ||
+        p.find("MYSTIC LIGHT") != std::string::npos ||
+        p.find("HIDI2C") != std::string::npos ||
+        p.find("Virtual Hid") != std::string::npos ||
+        p.find("Virtual Multitouch") != std::string::npos ||
+        p.find("Virtual Touch") != std::string::npos ||
+        p.find("Idea5003") != std::string::npos ||
+        p.find("ITE Device") != std::string::npos) {
+        return true;
+    }
+    return false;
+}
+
+bool requires_live_verify(const DeviceProtocolRule& r) {
+    if (r.engine == "rawm" || r.engine == "builtin_rawm") return false;
+    if (r.pid != 0 || r.pid_min != 0 || r.pid_max != 0) return false;
+    if (r.engine == "betop_24g" && r.usage != 0) return false;
+    return r.engine == "razer" ||
+           r.engine == "hidpp20" ||
+           r.engine == "asus_rog" ||
+           r.engine == "steelseries_mouse" ||
+           r.engine == "steelseries_headset" ||
+           r.engine == "hyperx_headset" ||
+           r.engine == "corsair_headset" ||
+           r.engine == "mchose_legacy" ||
+           r.engine == "betop_24g" ||
+           r.vid == 0x25A7 || r.vid == 0x320F;
+}
+
+std::vector<XInputControllerEntry> find_xinput_controllers(const std::vector<HidDeviceInfo>& all_hid) {
+    std::set<std::string> vids_with_vendor_hid;
+    for (const auto& h : all_hid) {
+        if (is_vendor_usage_page(h.usage_page)) {
+            char vp[16]{};
+            std::snprintf(vp, sizeof(vp), "%04X:%04X", h.vid, h.pid);
+            vids_with_vendor_hid.insert(vp);
+        }
+    }
+
+    std::vector<XInputControllerEntry> out;
+    std::set<std::string> seen;
+
+    HDEVINFO usb = SetupDiGetClassDevsW(nullptr, L"USB", nullptr, DIGCF_ALLCLASSES | DIGCF_PRESENT);
+    if (usb == INVALID_HANDLE_VALUE) return out;
+
+    SP_DEVINFO_DATA dd{};
+    dd.cbSize = sizeof(dd);
+    for (DWORD i = 0; SetupDiEnumDeviceInfo(usb, i, &dd); ++i) {
+        wchar_t cls[64]{};
+        SetupDiGetDeviceRegistryPropertyW(usb, &dd, SPDRP_CLASS, nullptr,
+                                          reinterpret_cast<PBYTE>(cls), sizeof(cls), nullptr);
+        std::wstring cls_w(cls);
+        bool is_xinput = (cls_w == L"XnaComposite" || cls_w == L"XboxComposite" || cls_w == L"XboxGip");
+
+        wchar_t inst[256]{};
+        if (!SetupDiGetDeviceInstanceIdW(usb, &dd, inst, 256, nullptr)) continue;
+        std::wstring inst_w(inst);
+        if (inst_w.find(L"&MI_") != std::wstring::npos) continue;
+        if (!is_xinput && inst_w.find(L"VID_045E&PID_028E") == std::wstring::npos) continue;
+
+        size_t vp_pos = inst_w.find(L"VID_");
+        size_t pid_pos = inst_w.find(L"&PID_");
+        if (vp_pos == std::wstring::npos || pid_pos == std::wstring::npos) continue;
+        std::string vp = wide_to_utf8(inst_w.substr(vp_pos + 4, 4)) + ":" +
+                         wide_to_utf8(inst_w.substr(pid_pos + 5, 4));
+        if (vids_with_vendor_hid.contains(vp) || !seen.insert(vp).second) continue;
+
+        std::string name = "XInput Controller";
+        DEVPROPTYPE t = 0;
+        wchar_t nb[256]{};
+        DWORD sz = sizeof(nb);
+        if (SetupDiGetDevicePropertyW(usb, &dd, &kPkeyBusReportedDesc, &t,
+                                      reinterpret_cast<PBYTE>(nb), sz, nullptr, 0) && nb[0]) {
+            name = wide_to_utf8(nb);
+        } else if (SetupDiGetDevicePropertyW(usb, &dd, &kPkeyFriendlyName, &t,
+                                             reinterpret_cast<PBYTE>(nb), sz, nullptr, 0) && nb[0]) {
+            name = wide_to_utf8(nb);
+        }
+        out.push_back(XInputControllerEntry{vp, name});
+    }
+    SetupDiDestroyDeviceInfoList(usb);
+    return out;
+}
+
+std::wstring ensure_and_find_external_catalog() {
+    std::wstring dir = get_exe_dir();
+    std::wstring local_cat = dir + L"\\catalog\\protocols.conf";
+    std::wstring parent_cat = dir + L"\\..\\catalog\\protocols.conf";
+
+    if (GetFileAttributesW(local_cat.c_str()) != INVALID_FILE_ATTRIBUTES) return local_cat;
+    if (GetFileAttributesW(parent_cat.c_str()) != INVALID_FILE_ATTRIBUTES) return parent_cat;
+
+    std::wstring cat_dir = dir + L"\\catalog";
+    CreateDirectoryW(cat_dir.c_str(), nullptr);
+    FILE* fp = _wfopen(local_cat.c_str(), L"wb");
+    if (fp) {
+        std::fputs(kEmbeddedCatalogConf, fp);
+        std::fclose(fp);
+    }
+    return local_cat;
+}
+
+std::string extract_mi_tag(const std::wstring& path) {
+    std::string s = wide_to_utf8(path);
+    std::string low = s;
+    for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    size_t pos = low.find("mi_");
+    if (pos != std::string::npos && pos + 5 <= s.size()) {
+        std::string tag = s.substr(pos, 5);
+        for (char& c : tag) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        return tag;
+    }
+    return "-";
+}
+
+std::string format_report_ids(const std::vector<uint8_t>& ids) {
+    if (ids.empty()) return "none";
+    std::string out;
+    char buf[8]{};
+    for (size_t i = 0; i < ids.size(); ++i) {
+        if (i > 0) out += ",";
+        std::snprintf(buf, sizeof(buf), "0x%02X", ids[i]);
+        out += buf;
+    }
+    return out;
+}
+
+std::string build_developer_feedback_report(const std::vector<HidDeviceInfo>& unknown_hid,
+                                            const std::vector<XInputControllerEntry>& unresolved_xinput,
+                                            bool deep_probe) {
+    if (unknown_hid.empty() && unresolved_xinput.empty()) return {};
+
+    std::string out;
+    out.reserve(1024);
+    char line[256]{};
+    out += "----- BEGIN BATTERYLITE DEVICE REPORT -----\n";
+    out += "ProbeMode: ";
+    out += deep_probe ? "deep (--deep-probe)\n" : "strict (default safe whitelist)\n";
+
+    for (const auto& u : unknown_hid) {
+        auto fp = inspect_hid_report_fingerprint(u.path);
+        auto sample = passive_read_hid_sample(u.path, 140);
+        std::string mi = extract_mi_tag(u.path);
+        std::string mfr = u.manufacturer.empty() ? "-" : wide_to_utf8(u.manufacturer);
+        std::string prod = u.product.empty() ? "Unnamed HID Device" : wide_to_utf8(u.product);
+
+        std::snprintf(line, sizeof(line),
+                      "[HID] VID=%04X PID=%04X MI=%s Mfr=%s Product=%s\n",
+                      u.vid, u.pid, mi.c_str(), mfr.c_str(), prod.c_str());
+        out += line;
+        std::snprintf(line, sizeof(line),
+                      "      UP=%04X U=%04X In=%u Out=%u Feat=%u StdBatt=%s\n",
+                      u.usage_page, u.usage,
+                      u.input_report_len, u.output_report_len, u.feature_report_len,
+                      fp.has_std_battery ? "yes" : "no");
+        out += line;
+        if (fp.valid) {
+            out += "      InIDs=[" + format_report_ids(fp.input_report_ids)
+                + "] OutIDs=[" + format_report_ids(fp.output_report_ids)
+                + "] FeatIDs=[" + format_report_ids(fp.feature_report_ids) + "]\n";
+        }
+        if (!sample.empty()) {
+            out += "      PassiveSample=" + format_hex_bytes(sample) + "\n";
+        }
+    }
+
+    for (const auto& x : unresolved_xinput) {
+        out += "[XInput] VID:PID=" + x.vid_pid + " Name=" + x.name
+            + " (Pure XInput, no vendor HID channel)\n";
+    }
+
+    if (!unknown_hid.empty()) {
+        const auto& first = unknown_hid.front();
+        std::string prod = first.product.empty() ? "My Wireless Device" : wide_to_utf8(first.product);
+        out += "\n# Ready-to-edit [device] template (catalog/protocols.conf):\n";
+        std::snprintf(line, sizeof(line),
+                      "[device]\nid = custom:%04x:%04x\nname = %s\nkind = mouse\n"
+                      "vid = %04X\npid = %04X\nusage_page = %04X\nusage = %04X\n"
+                      "engine = hid_query\ntx = 08 04\nmatch_offset = 1\nmatch_value = 04\nbat_offset = 6\n",
+                      first.vid, first.pid, prod.c_str(),
+                      first.vid, first.pid, first.usage_page, first.usage);
+        out += line;
+    }
+
+    out += "----- END BATTERYLITE DEVICE REPORT -----\n";
+    return out;
+}
+
+} // namespace
+
+SetupScanResult run_setup_scan(bool deep_probe,
+                               bool dump_feedback,
+                               bool auto_accept_probed,
+                               bool zh) {
+    SetupScanResult res;
+    res.deep_probe = deep_probe;
+    res.dump_feedback = dump_feedback;
+#ifdef BL_ENABLE_BLE_SIDECHANNEL
+    res.ble_edition = true;
+#else
+    res.ble_edition = false;
+#endif
+
+    const std::wstring exe_dir = get_exe_dir();
+    res.cfg_path = exe_dir + L"\\devices.conf";
+    res.report_path = exe_dir + L"\\unknown_devices_report.txt";
+    const std::wstring catalog_path = ensure_and_find_external_catalog();
+
+    // 1. 蓝牙 + 原生无线 XInput
+    providers::BluetoothProvider bt_provider;
+    auto bt_devs = bt_provider.poll(false);
+    for (const auto& d : bt_devs) {
+        SetupDeviceItem item;
+        item.state = SetupItemState::BuiltIn;
+        item.name = d.name;
+        item.subtitle = zh
+            ? (d.online ? L"蓝牙 HFP/BLE · 实时同步电量" : L"蓝牙 HFP/BLE · 离线 (上次已知电量)")
+            : (d.online ? L"Bluetooth HFP/BLE · Live battery" : L"Bluetooth HFP/BLE · Offline (Last known)");
+        item.engine = "Bluetooth";
+        item.kind = d.kind;
+        item.connection = ConnectionType::Bluetooth;
+        item.percent = d.percent;
+        item.online = d.online;
+        item.charging = d.charging;
+        res.supported_items.push_back(std::move(item));
+    }
+
+    providers::XInputProvider xinput_provider;
+    auto xi_devs = xinput_provider.poll(false);
+    for (const auto& d : xi_devs) {
+        SetupDeviceItem item;
+        item.state = SetupItemState::BuiltIn;
+        item.name = d.name;
+        item.subtitle = zh ? L"原生无线 XInput · 系统直接读电" : L"Native Wireless XInput · OS Battery";
+        item.engine = "XInput";
+        item.kind = DeviceKind::Gamepad;
+        item.connection = ConnectionType::Wireless24G;
+        item.percent = d.percent;
+        item.online = true;
+        item.charging = d.charging;
+        res.supported_items.push_back(std::move(item));
+    }
+
+    // 2. 加载内置 + 外置协议库
+    res.active_rules = load_protocol_rules(res.cfg_path);
+    auto embedded_rules = load_protocol_rules_from_string(kEmbeddedCatalogConf);
+    auto external_rules = load_protocol_rules(catalog_path);
+    auto catalog_rules = merge_protocol_rules(embedded_rules, external_rules);
+    res.catalog_rule_count = catalog_rules.size();
+
+    auto all_hid = HidDevice::enumerate(0, 0);
+
+    auto find_active_rule = [&](uint16_t vid, uint16_t pid, uint16_t up) -> const DeviceProtocolRule* {
+        for (const auto& r : res.active_rules) {
+            if (!r.is_ble_sidechannel() && r.vid == vid &&
+                (r.pid == 0 || r.pid == pid) && (r.usage_page == 0 || r.usage_page == up)) {
+                return &r;
+            }
+        }
+        return nullptr;
+    };
+
+    std::set<std::string> handled_vid_pid;
+    std::set<std::string> skipped_wired_vp;
+    std::set<std::string> seen_iface;
+
+    // 2.1 协议库匹配
+    for (const auto& h : all_hid) {
+        if (is_non_peripheral_device(h)) continue;
+        char vp_key[16]{};
+        std::snprintf(vp_key, sizeof(vp_key), "%04X:%04X", h.vid, h.pid);
+        if (handled_vid_pid.contains(vp_key)) continue;
+
+        bool matched_any_broad = false;
+        for (const auto& cr : catalog_rules) {
+            bool is_generic_compx = (cr.vid == 0);
+            if (is_generic_compx && h.usage_page < 0xFF00) continue;
+            if (!cr.matches_device(h.vid, h.pid, h.usage_page, h.usage, h.product)) continue;
+
+            std::string prod = h.product.empty() ? cr.name : wide_to_utf8(h.product);
+
+            if (const auto* existing = find_active_rule(h.vid, h.pid, h.usage_page)) {
+                handled_vid_pid.insert(vp_key);
+                auto qr = query_protocol_rule(*existing, h, false, false);
+                SetupDeviceItem item;
+                item.state = SetupItemState::ActiveRule;
+                std::string disp = !qr.device_name.empty()
+                    ? qr.device_name
+                    : (existing->name.empty() ? prod : existing->name);
+                item.name = utf8_to_wide(disp);
+                item.vid_pid = vp_key;
+                item.engine = existing->engine;
+                item.kind = existing->kind;
+                item.connection = ConnectionType::Wireless24G;
+                item.online = qr.ok;
+                item.percent = qr.percent;
+                item.charging = qr.charging;
+                item.subtitle = utf8_to_wide("2.4G · " + std::string(vp_key) + " · " + existing->engine);
+                res.supported_items.push_back(std::move(item));
+                break;
+            }
+
+            DeviceProtocolRule custom = cr;
+            char cid[48]{};
+            std::snprintf(cid, sizeof(cid), "auto:%04x:%04x", h.vid, h.pid);
+            custom.id = cid;
+            custom.vid = h.vid;
+            custom.pid = h.pid;
+            custom.pid_min = 0;
+            custom.pid_max = 0;
+            custom.usage_page = h.usage_page;
+            custom.usage = h.usage;
+            if (!h.product.empty()) custom.name = prod;
+
+            auto qr = query_protocol_rule(custom, h, false, is_generic_compx);
+            bool need_live = is_generic_compx || requires_live_verify(cr);
+            if (need_live && !qr.ok) {
+                if (!is_generic_compx) matched_any_broad = true;
+                continue;
+            }
+            if (qr.ok && !qr.device_name.empty()) {
+                custom.name = qr.device_name;
+            }
+
+            handled_vid_pid.insert(vp_key);
+            res.active_rules.push_back(custom);
+            ++res.added_count;
+
+            SetupDeviceItem item;
+            item.state = SetupItemState::CatalogAdded;
+            item.name = utf8_to_wide(custom.name);
+            item.vid_pid = vp_key;
+            item.engine = custom.engine;
+            item.kind = custom.kind;
+            item.connection = ConnectionType::Wireless24G;
+            item.online = qr.ok;
+            item.percent = qr.percent;
+            item.charging = qr.charging;
+            item.subtitle = utf8_to_wide("2.4G · " + std::string(vp_key) + " · " + custom.engine) +
+                            (qr.ok ? L"" : (zh ? L" · 唤醒后可见" : L" · Wake to read"));
+            res.supported_items.push_back(std::move(item));
+            break;
+        }
+
+        if (!handled_vid_pid.contains(vp_key) && matched_any_broad) {
+            skipped_wired_vp.insert(vp_key);
+        }
+    }
+
+    auto handle_probe_hit = [&](const std::string& vp_key, const AutoProbeMatch& probe) {
+        handled_vid_pid.insert(vp_key);
+        SetupDeviceItem item;
+        item.name = utf8_to_wide(probe.synthesized_rule.name);
+        item.vid_pid = vp_key;
+        item.engine = probe.synthesized_rule.engine;
+        item.match_reason = probe.match_reason;
+        item.kind = probe.synthesized_rule.kind;
+        item.connection = ConnectionType::Wireless24G;
+        item.online = true;
+        item.percent = probe.live_result.percent;
+        item.charging = probe.live_result.charging;
+        item.strong_verified = probe.strong_verified;
+        item.pending_rule = probe.synthesized_rule;
+
+        std::wstring pct_str = item.percent.has_value()
+            ? (std::to_wstring(*item.percent) + L"%")
+            : (zh ? L"充电中" : L"Charging");
+        item.subtitle = utf8_to_wide(vp_key + " · " + probe.synthesized_rule.engine +
+                                     " (" + probe.match_reason + ") · ") +
+                        (zh ? L"实测 " : L"Live ") + pct_str;
+
+        bool accept_now = auto_accept_probed && (probe.strong_verified || deep_probe);
+        if (accept_now) {
+            item.state = SetupItemState::CatalogAdded;
+            res.active_rules.push_back(probe.synthesized_rule);
+            ++res.added_count;
+            res.supported_items.push_back(std::move(item));
+        } else {
+            item.state = SetupItemState::PendingConfirm;
+            res.pending_items.push_back(std::move(item));
+        }
+    };
+
+    // 2.2 第一点五阶段（零写入）：标准 HID 电池用量扫描
+    for (const auto& h : all_hid) {
+        if (h.vid == 0 || is_non_peripheral_device(h)) continue;
+        char vp_key[16]{};
+        std::snprintf(vp_key, sizeof(vp_key), "%04X:%04X", h.vid, h.pid);
+        if (handled_vid_pid.contains(vp_key) || skipped_wired_vp.contains(vp_key)) continue;
+        if (!has_standard_hid_battery_cap(h.path)) continue;
+
+        if (const auto* existing = find_active_rule(h.vid, h.pid, h.usage_page)) {
+            handled_vid_pid.insert(vp_key);
+            auto qr = query_protocol_rule(*existing, h, false, false);
+            SetupDeviceItem item;
+            item.state = SetupItemState::ActiveRule;
+            item.name = utf8_to_wide(existing->name.empty() ? "Standard HID Battery" : existing->name);
+            item.vid_pid = vp_key;
+            item.engine = existing->engine;
+            item.kind = existing->kind;
+            item.online = qr.ok;
+            item.percent = qr.percent;
+            item.charging = qr.charging;
+            item.subtitle = utf8_to_wide("2.4G · " + std::string(vp_key) + " · hid_std_batt");
+            res.supported_items.push_back(std::move(item));
+            continue;
+        }
+
+        auto probe = auto_probe_unlisted_hid(h, false, false);
+        if (probe.matched) {
+            handle_probe_hit(vp_key, probe);
+        }
+    }
+
+    // 2.3 未收录厂商 HID 通道收集与安全自动试探
+    std::vector<XInputControllerEntry> xinput_only_hid;
+    std::set<std::string> seen_xinput_hid;
+    std::vector<HidDeviceInfo> probe_candidates;
+    for (const auto& h : all_hid) {
+        if (is_non_peripheral_device(h)) continue;
+        char vp_key[16]{};
+        std::snprintf(vp_key, sizeof(vp_key), "%04X:%04X", h.vid, h.pid);
+        if (handled_vid_pid.contains(vp_key) || skipped_wired_vp.contains(vp_key)) continue;
+
+        bool is_vendor = is_vendor_usage_page(h.usage_page);
+        bool is_gamepad = (h.usage_page == 0x0001 && h.usage == 0x0005 && !(h.vid == 0x045E && h.pid == 0x028E));
+        if (!is_vendor && !is_gamepad) continue;
+
+        std::string prod = h.product.empty() ? "Unnamed HID Device" : wide_to_utf8(h.product);
+        if (is_gamepad && !is_vendor && h.output_report_len == 0 && h.feature_report_len == 0 &&
+            (prod.find("XINPUT") != std::string::npos || prod.find("XInput") != std::string::npos ||
+             prod.find("XBOX") != std::string::npos || prod.find("Xbox") != std::string::npos)) {
+            if (seen_xinput_hid.insert(vp_key).second) {
+                xinput_only_hid.push_back(XInputControllerEntry{vp_key, prod});
+            }
+            continue;
+        }
+
+        char ikey[36]{};
+        std::snprintf(ikey, sizeof(ikey), "%s:%04X:%04X", vp_key, h.usage_page, h.usage);
+        if (!seen_iface.insert(ikey).second) continue;
+
+        if (const auto* existing = find_active_rule(h.vid, h.pid, h.usage_page)) {
+            handled_vid_pid.insert(vp_key);
+            auto qr = query_protocol_rule(*existing, h, false, false);
+            SetupDeviceItem item;
+            item.state = SetupItemState::ActiveRule;
+            item.name = utf8_to_wide(existing->name.empty() ? prod : existing->name);
+            item.vid_pid = vp_key;
+            item.engine = existing->engine;
+            item.kind = existing->kind;
+            item.online = qr.ok;
+            item.percent = qr.percent;
+            item.charging = qr.charging;
+            item.subtitle = utf8_to_wide("2.4G · " + std::string(vp_key) + " · " + existing->engine);
+            res.supported_items.push_back(std::move(item));
+            continue;
+        }
+
+        probe_candidates.push_back(h);
+    }
+
+    for (const auto& h : probe_candidates) {
+        char vp_key[16]{};
+        std::snprintf(vp_key, sizeof(vp_key), "%04X:%04X", h.vid, h.pid);
+        if (handled_vid_pid.contains(vp_key)) continue;
+
+        auto probe = auto_probe_unlisted_hid(h, false, deep_probe);
+        if (probe.matched) {
+            handle_probe_hit(vp_key, probe);
+        }
+    }
+
+    for (const auto& h : probe_candidates) {
+        char vp_key[16]{};
+        std::snprintf(vp_key, sizeof(vp_key), "%04X:%04X", h.vid, h.pid);
+        if (handled_vid_pid.contains(vp_key)) continue;
+        res.unknown_hid.push_back(h);
+    }
+
+    // 2.4 纯 XInput 检测与并发 BLE 侧信道扫描
+    auto xinputs = find_xinput_controllers(all_hid);
+    std::set<std::string> vp_with_vendor;
+    for (const auto& h : all_hid) {
+        if (!is_non_peripheral_device(h) && is_vendor_usage_page(h.usage_page)) {
+            char vp[16]{};
+            std::snprintf(vp, sizeof(vp), "%04X:%04X", h.vid, h.pid);
+            vp_with_vendor.insert(vp);
+        }
+    }
+    for (const auto& xh : xinput_only_hid) {
+        if (handled_vid_pid.contains(xh.vid_pid) || vp_with_vendor.contains(xh.vid_pid)) continue;
+        bool dup = false;
+        for (const auto& x : xinputs) {
+            if (x.vid_pid == xh.vid_pid) { dup = true; break; }
+        }
+        if (!dup) xinputs.push_back(xh);
+    }
+
+    bool ble_sidechannel_found = false;
+#ifdef BL_ENABLE_BLE_SIDECHANNEL
+    auto ble_matches = providers::scan_ble_sidechannel_gamepads(3400, false);
+    std::set<uint64_t> seen_ble_addrs;
+    for (const auto& bm : ble_matches) {
+        ble_sidechannel_found = true;
+        seen_ble_addrs.insert(bm.ble_addr);
+
+        char mac_str[20]{};
+        std::snprintf(mac_str, sizeof(mac_str), "%02X:%02X:%02X:%02X:%02X:%02X",
+                      static_cast<unsigned>((bm.ble_addr >> 40) & 0xFF),
+                      static_cast<unsigned>((bm.ble_addr >> 32) & 0xFF),
+                      static_cast<unsigned>((bm.ble_addr >> 24) & 0xFF),
+                      static_cast<unsigned>((bm.ble_addr >> 16) & 0xFF),
+                      static_cast<unsigned>((bm.ble_addr >> 8) & 0xFF),
+                      static_cast<unsigned>(bm.ble_addr & 0xFF));
+
+        bool already = false;
+        for (const auto& ar : res.active_rules) {
+            if (ar.is_ble_sidechannel() && ar.ble_addr == bm.ble_addr) {
+                already = true;
+                break;
+            }
+        }
+        if (!already) {
+            DeviceProtocolRule rule;
+            char rid[48]{};
+            std::snprintf(rid, sizeof(rid), "ble:%012llx", static_cast<unsigned long long>(bm.ble_addr));
+            rule.id = rid;
+            rule.name = bm.name;
+            rule.kind = DeviceKind::Gamepad;
+            rule.engine = bm.engine;
+            rule.ble_addr = bm.ble_addr;
+            rule.xinput_gate = !xinputs.empty() || providers::XInputProvider::is_any_connected();
+            res.active_rules.push_back(std::move(rule));
+            ++res.added_count;
+        }
+
+        SetupDeviceItem item;
+        item.state = already ? SetupItemState::ActiveRule : SetupItemState::CatalogAdded;
+        item.name = utf8_to_wide(bm.name);
+        item.subtitle = utf8_to_wide("2.4G + BLE · " + std::string(mac_str) + " · " + bm.engine);
+        item.engine = bm.engine;
+        item.kind = DeviceKind::Gamepad;
+        item.connection = ConnectionType::Wireless24G;
+        item.online = true;
+        item.percent = bm.percent;
+        item.charging = bm.charging;
+        res.supported_items.push_back(std::move(item));
+    }
+    // 展示已配置但当前离线/休眠的 BLE 侧信道规则
+    for (const auto& ar : res.active_rules) {
+        if (ar.is_ble_sidechannel() && !seen_ble_addrs.contains(ar.ble_addr)) {
+            SetupDeviceItem item;
+            item.state = SetupItemState::ActiveRule;
+            item.name = utf8_to_wide(ar.name.empty() ? "BLE Side-Channel Gamepad" : ar.name);
+            item.subtitle = utf8_to_wide("2.4G + BLE · " + ar.engine) +
+                            (zh ? L" · 已配置 (休眠/离线)" : L" · Configured (Asleep/Offline)");
+            item.engine = ar.engine;
+            item.kind = ar.kind;
+            item.connection = ConnectionType::Wireless24G;
+            item.online = false;
+            res.supported_items.push_back(std::move(item));
+        }
+    }
+#endif
+
+    if (!ble_sidechannel_found && xi_devs.empty()) {
+        res.unresolved_xinput = xinputs;
+    }
+
+    // 3. 构建反馈报告（若传入 --dump-feedback 且无未收录设备，也强制展示所有厂商 HID 通道方便调试）
+    std::vector<HidDeviceInfo> fb_hid = res.unknown_hid;
+    if (dump_feedback && fb_hid.empty()) {
+        std::set<std::string> seen_dump;
+        for (const auto& h : all_hid) {
+            if (is_non_peripheral_device(h) || !is_vendor_usage_page(h.usage_page)) continue;
+            char ikey[36]{};
+            std::snprintf(ikey, sizeof(ikey), "%04X:%04X:%04X:%04X", h.vid, h.pid, h.usage_page, h.usage);
+            if (seen_dump.insert(ikey).second) fb_hid.push_back(h);
+        }
+    }
+    res.feedback_report = build_developer_feedback_report(fb_hid, res.unresolved_xinput, deep_probe);
+
+    // 4. 保存配置并通知运行中的 BatteryLite
+    save_and_notify_setup_config(res, zh);
+    return res;
+}
+
+bool save_and_notify_setup_config(SetupScanResult& res, bool zh) {
+    bool saved = false;
+    if (res.added_count > 0 || GetFileAttributesW(res.cfg_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        std::string hdr = zh
+            ? "# BatteryLite 本机专属精简设备配置（由 BatteryLite-Setup.exe 自动生成）\n"
+              "# 仅包含当前电脑实际命中的 2.4G 外设协议，避免冗余扫描，保持极低内存占用。"
+            : "# BatteryLite personalized device config (auto-generated by BatteryLite-Setup.exe)\n"
+              "# Contains only 2.4G protocols matched on this PC to keep background RAM minimal.";
+        saved = save_protocol_rules(res.cfg_path, res.active_rules, hdr);
+        res.config_saved = saved;
+    }
+
+    if (!res.unknown_hid.empty() && !res.feedback_report.empty()) {
+        FILE* rep = _wfopen(res.report_path.c_str(), L"wb");
+        if (rep) {
+            std::fwrite(res.feedback_report.data(), 1, res.feedback_report.size(), rep);
+            std::fclose(rep);
+        }
+    } else if (res.unknown_hid.empty()) {
+        DeleteFileW(res.report_path.c_str());
+    }
+
+    HWND running = FindWindowW(L"BatteryLiteHostWnd", nullptr);
+    if (running) {
+        PostMessageW(running, WM_RELOAD_CONFIG, 0, 0);
+        res.notified_running_app = true;
+    } else {
+        res.notified_running_app = false;
+    }
+    return saved;
+}
+
+bool confirm_pending_item(SetupScanResult& res, size_t pending_idx, bool accept, bool zh) {
+    if (pending_idx >= res.pending_items.size()) return false;
+    SetupDeviceItem item = std::move(res.pending_items[pending_idx]);
+    res.pending_items.erase(res.pending_items.begin() + static_cast<std::ptrdiff_t>(pending_idx));
+
+    if (accept) {
+        item.state = SetupItemState::ConfirmedAdded;
+        res.active_rules.push_back(item.pending_rule);
+        ++res.added_count;
+        res.supported_items.push_back(std::move(item));
+        save_and_notify_setup_config(res, zh);
+    }
+    return true;
+}
+
+bool copy_utf8_to_clipboard(const std::string& utf8) {
+    std::wstring w = utf8_to_wide(utf8);
+    if (w.empty()) return false;
+    if (!OpenClipboard(nullptr)) return false;
+    EmptyClipboard();
+    size_t bytes = (w.size() + 1) * sizeof(wchar_t);
+    HGLOBAL hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (!hmem) {
+        CloseClipboard();
+        return false;
+    }
+    void* ptr = GlobalLock(hmem);
+    if (ptr) {
+        std::memcpy(ptr, w.c_str(), bytes);
+        GlobalUnlock(hmem);
+        SetClipboardData(CF_UNICODETEXT, hmem);
+        CloseClipboard();
+        return true;
+    }
+    GlobalFree(hmem);
+    CloseClipboard();
+    return false;
+}
+
+void launch_main_app() {
+    std::wstring dir = get_exe_dir();
+#ifdef BL_ENABLE_BLE_SIDECHANNEL
+    std::wstring exe = dir + L"\\BatteryLite-BLE.exe";
+    if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        exe = dir + L"\\BatteryLite.exe";
+    }
+#else
+    std::wstring exe = dir + L"\\BatteryLite.exe";
+#endif
+    ShellExecuteW(nullptr, L"open", exe.c_str(), nullptr, dir.c_str(), SW_SHOWNORMAL);
+}
+
+} // namespace bl::setup

@@ -1,0 +1,1429 @@
+#include "core/protocol_engines.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cstdio>
+#include <hidsdi.h>
+#include <hidpi.h>
+
+namespace bl {
+
+namespace {
+
+bool usage_cap_matches(const HIDP_VALUE_CAPS& vc, uint16_t usage_page, uint16_t usage) {
+    if (vc.UsagePage != usage_page) return false;
+    if (vc.IsRange) {
+        return usage >= vc.Range.UsageMin && usage <= vc.Range.UsageMax;
+    }
+    return vc.NotRange.Usage == usage;
+}
+
+bool button_cap_matches(const HIDP_BUTTON_CAPS& bc, uint16_t usage_page, uint16_t usage) {
+    if (bc.UsagePage != usage_page) return false;
+    if (bc.IsRange) {
+        return usage >= bc.Range.UsageMin && usage <= bc.Range.UsageMax;
+    }
+    return bc.NotRange.Usage == usage;
+}
+
+struct StdBattCapTarget {
+    HIDP_REPORT_TYPE rtype = HidP_Feature;
+    uint16_t usage_page = 0;
+    uint16_t usage = 0;
+    uint8_t report_id = 0;
+    LONG logical_min = 0;
+    LONG logical_max = 100;
+    bool has_chg_btn = false;
+    uint8_t chg_report_id = 0;
+};
+
+bool find_std_batt_target(PHIDP_PREPARSED_DATA preparsed, StdBattCapTarget& out) {
+    HIDP_CAPS caps{};
+    if (HidP_GetCaps(preparsed, &caps) != HIDP_STATUS_SUCCESS) return false;
+
+    auto scan_type = [&](HIDP_REPORT_TYPE rtype, USHORT count, USHORT btn_count) -> bool {
+        if (count == 0) return false;
+        std::vector<HIDP_VALUE_CAPS> vcaps(count);
+        USHORT n = count;
+        if (HidP_GetValueCaps(rtype, vcaps.data(), &n, preparsed) != HIDP_STATUS_SUCCESS) {
+            return false;
+        }
+        for (USHORT i = 0; i < n; ++i) {
+            const auto& vc = vcaps[i];
+            uint16_t hit_up = 0, hit_u = 0;
+            if (usage_cap_matches(vc, 0x0006, 0x0020)) {
+                hit_up = 0x0006; hit_u = 0x0020; // Generic Device Controls -> Battery Strength
+            } else if (usage_cap_matches(vc, 0x0085, 0x0066)) {
+                hit_up = 0x0085; hit_u = 0x0066; // Battery System -> RemainingCapacity
+            } else if (usage_cap_matches(vc, 0x0085, 0x0065)) {
+                hit_up = 0x0085; hit_u = 0x0065; // Battery System -> AbsoluteStateOfCharge
+            }
+            if (hit_up != 0) {
+                out.rtype = rtype;
+                out.usage_page = hit_up;
+                out.usage = hit_u;
+                out.report_id = vc.ReportID;
+                out.logical_min = vc.LogicalMin;
+                out.logical_max = vc.LogicalMax;
+                out.has_chg_btn = false;
+
+                if (btn_count > 0) {
+                    std::vector<HIDP_BUTTON_CAPS> bcaps(btn_count);
+                    USHORT bn = btn_count;
+                    if (HidP_GetButtonCaps(rtype, bcaps.data(), &bn, preparsed) == HIDP_STATUS_SUCCESS) {
+                        for (USHORT b = 0; b < bn; ++b) {
+                            if (button_cap_matches(bcaps[b], 0x0085, 0x0044)) {
+                                out.has_chg_btn = true;
+                                out.chg_report_id = bcaps[b].ReportID;
+                                break;
+                            }
+                        }
+                    }
+                }
+                return true;
+            }
+        }
+        return false;
+    };
+
+    // 优先 Feature Report（随时可按需读取，无需等待按键唤醒），其次 Input Report
+    if (scan_type(HidP_Feature, caps.NumberFeatureValueCaps, caps.NumberFeatureButtonCaps)) return true;
+    if (scan_type(HidP_Input, caps.NumberInputValueCaps, caps.NumberInputButtonCaps)) return true;
+    return false;
+}
+
+// 标准 USB-IF HID 电池用量读取引擎（100% 零写入只读协议）
+ProtocolQueryResult run_hid_std_batt(const HidDeviceInfo& info, bool verbose) {
+    ProtocolQueryResult res;
+    HidDevice dev;
+    if (!dev.open(info.path, false)) {
+        if (!dev.open(info.path, true)) return res;
+    }
+
+    PHIDP_PREPARSED_DATA preparsed = nullptr;
+    if (!HidD_GetPreparsedData(dev.native_handle(), &preparsed) || !preparsed) {
+        return res;
+    }
+
+    StdBattCapTarget target{};
+    bool found = find_std_batt_target(preparsed, target);
+    if (!found) {
+        HidD_FreePreparsedData(preparsed);
+        return res;
+    }
+
+    auto decode_report = [&](std::vector<uint8_t>& buf) -> bool {
+        if (buf.empty()) return false;
+        if (target.report_id != 0 && buf[0] != target.report_id) return false;
+        ULONG raw = 0;
+        NTSTATUS st = HidP_GetUsageValue(
+            target.rtype,
+            target.usage_page,
+            0,
+            target.usage,
+            &raw,
+            preparsed,
+            reinterpret_cast<PCHAR>(buf.data()),
+            static_cast<ULONG>(buf.size()));
+        if (st != HIDP_STATUS_SUCCESS) return false;
+
+        int pct = -1;
+        if (target.logical_max > target.logical_min) {
+            LONG span = target.logical_max - target.logical_min;
+            LONG val_s = static_cast<LONG>(raw);
+            if (val_s < target.logical_min || val_s > target.logical_max) return false;
+            pct = static_cast<int>(((val_s - target.logical_min) * 100 + span / 2) / span);
+        } else if (raw <= 100) {
+            pct = static_cast<int>(raw);
+        }
+        if (pct < 0 || pct > 100) return false;
+
+        bool chg = false;
+        if (target.has_chg_btn && (target.chg_report_id == 0 || buf[0] == target.chg_report_id)) {
+            USAGE usages[8]{};
+            ULONG ulen = 8;
+            if (HidP_GetUsages(target.rtype, 0x0085, 0, usages, &ulen, preparsed,
+                               reinterpret_cast<PCHAR>(buf.data()), static_cast<ULONG>(buf.size())) == HIDP_STATUS_SUCCESS) {
+                for (ULONG i = 0; i < ulen; ++i) {
+                    if (usages[i] == 0x0044) { chg = true; break; }
+                }
+            }
+        }
+
+        if (pct == 0 && !chg) return false; // 过滤休眠/未连接空值
+        res.ok = true;
+        res.percent = static_cast<uint8_t>(pct);
+        res.charging = chg;
+        if (verbose) {
+            std::printf("[HID-StdBatt] %04X:%04X (%s UP=%04X U=%04X) -> %u%% chg=%d\n",
+                        info.vid, info.pid,
+                        target.rtype == HidP_Feature ? "Feature" : "Input",
+                        target.usage_page, target.usage, *res.percent, chg ? 1 : 0);
+        }
+        return true;
+    };
+
+    std::vector<uint8_t> buf;
+    if (target.rtype == HidP_Feature) {
+        if (dev.get_feature(buf, target.report_id)) {
+            decode_report(buf);
+        }
+    } else {
+        for (int t = 0; t < 4; ++t) {
+            if (dev.read(buf, 110) == 0) break;
+            if (decode_report(buf)) break;
+        }
+    }
+
+    HidD_FreePreparsedData(preparsed);
+    return res;
+}
+
+ProtocolQueryResult run_hid_query_or_feature(const DeviceProtocolRule& rule,
+                                             const HidDeviceInfo& info,
+                                             bool verbose,
+                                             bool require_compx_checksum) {
+    ProtocolQueryResult res;
+    HidDevice dev;
+    if (!dev.open(info.path, true)) {
+        if (verbose) {
+            std::printf("[%s] open failed %04X:%04X (err=%lu)\n",
+                        rule.engine.c_str(), info.vid, info.pid, GetLastError());
+        }
+        return res;
+    }
+
+    std::vector<uint8_t> resp;
+    if (rule.engine == "hid_feature") {
+        if (!rule.tx_bytes.empty() && !dev.set_feature(rule.tx_bytes)) return res;
+        if (!dev.get_feature(resp, rule.feature_report_id)) return res;
+    } else {
+        dev.flush_input();
+        if (!rule.tx_bytes.empty() && !dev.write(rule.tx_bytes, 240)) return res;
+        bool got = false;
+        for (int t = 0; t < 5; ++t) {
+            if (dev.read(resp, 180) == 0) break;
+            if (rule.match_offset < 0 ||
+                (static_cast<size_t>(rule.match_offset) < resp.size() &&
+                 resp[static_cast<size_t>(rule.match_offset)] == rule.match_value)) {
+                got = true;
+                break;
+            }
+        }
+        if (!got) return res;
+    }
+
+    if (require_compx_checksum) {
+        if (resp.size() < 17) return res;
+        if (!rule.tx_bytes.empty() && resp[0] != rule.tx_bytes[0]) return res;
+        uint32_t sum = 0;
+        for (size_t i = 0; i < 17; ++i) sum += resp[i];
+        if ((sum & 0xFF) != 0x55) return res;
+    }
+
+    if (rule.bat_offset < 0 || static_cast<size_t>(rule.bat_offset) >= resp.size()) return res;
+
+    int raw_bat = resp[static_cast<size_t>(rule.bat_offset)];
+    int scaled = (rule.bat_max == 100)
+        ? raw_bat
+        : static_cast<int>((raw_bat * 100 + rule.bat_max / 2) / rule.bat_max);
+    if (scaled < 0 || scaled > 100) return res;
+
+    res.ok = true;
+    res.percent = static_cast<uint8_t>(scaled);
+    if (rule.chg_offset >= 0 && static_cast<size_t>(rule.chg_offset) < resp.size()) {
+        res.charging = (resp[static_cast<size_t>(rule.chg_offset)] & rule.chg_mask) != 0;
+    }
+
+    if (verbose) {
+        std::printf("[%s] %s (%04X:%04X) -> %u%% chg=%d\n",
+                    rule.engine.c_str(), rule.name.c_str(), info.vid, info.pid,
+                    *res.percent, res.charging ? 1 : 0);
+    }
+    return res;
+}
+
+// 罗技 HID++ 2.0 通用协议（覆盖 Lightspeed / Bolt / Unifying 鼠标、键盘、耳机）
+ProtocolQueryResult run_hidpp20(const HidDeviceInfo& info, bool verbose) {
+    ProtocolQueryResult res;
+    HidDevice dev;
+    if (!dev.open(info.path, true)) return res;
+
+    const bool use_long = (dev.output_report_len() >= 20);
+    const uint8_t rep_id = use_long ? 0x11 : 0x10;
+    const size_t pkt_len = use_long ? 20 : 7;
+
+    auto xfer = [&](uint8_t dev_idx, uint8_t feat_idx, uint8_t func_sw,
+                    uint8_t p0, uint8_t p1, uint8_t p2, std::vector<uint8_t>& resp) -> bool {
+        std::vector<uint8_t> pkt(pkt_len, 0);
+        pkt[0] = rep_id;
+        pkt[1] = dev_idx;
+        pkt[2] = feat_idx;
+        pkt[3] = func_sw;
+        pkt[4] = p0;
+        pkt[5] = p1;
+        pkt[6] = p2;
+        dev.flush_input(4);
+        if (!dev.write(pkt, 180)) return false;
+        for (int tries = 0; tries < 6; ++tries) {
+            if (dev.read(resp, 120) < 7) break;
+            if ((resp[0] == 0x10 || resp[0] == 0x11) && resp[1] == dev_idx) {
+                if (resp[2] == 0x8F || resp[2] == 0xFF) return false; // HID++ error
+                if (resp[2] == feat_idx && (resp[3] & 0xF0) == (func_sw & 0xF0)) return true;
+            }
+        }
+        return false;
+    };
+
+    // 尝试直连/Lightspeed 设备槽位 0xFF 以及接收器槽位 1..2
+    const uint8_t slots[] = {0xFF, 0x01, 0x02};
+    for (uint8_t slot : slots) {
+        std::vector<uint8_t> r;
+        // 1. 查 Unified Battery (Feature 0x1004)
+        if (xfer(slot, 0x00, 0x0A, 0x10, 0x04, 0x00, r) && r[4] != 0) {
+            uint8_t fidx = r[4];
+            if (xfer(slot, fidx, 0x1A, 0x00, 0x00, 0x00, r) && r.size() >= 7 && r[4] <= 100) {
+                res.ok = true;
+                res.percent = r[4];
+                // status (r[6]): 1=charging, 2=almost full, 3=full, 4=slow charge
+                res.charging = (r[6] == 1 || r[6] == 2 || r[6] == 4);
+                if (verbose) std::printf("[HID++2.0] UnifiedBattery slot=0x%02X -> %u%% chg=%d\n", slot, *res.percent, res.charging);
+                return res;
+            }
+        }
+        // 2. 查经典 Battery Status (Feature 0x1000)
+        if (xfer(slot, 0x00, 0x0A, 0x10, 0x00, 0x00, r) && r[4] != 0) {
+            uint8_t fidx = r[4];
+            if (xfer(slot, fidx, 0x0A, 0x00, 0x00, 0x00, r) && r.size() >= 7 && r[4] <= 100) {
+                res.ok = true;
+                res.percent = r[4];
+                res.charging = (r[6] == 1 || r[6] == 2 || r[6] == 4);
+                if (verbose) std::printf("[HID++2.0] BatteryStatus slot=0x%02X -> %u%% chg=%d\n", slot, *res.percent, res.charging);
+                return res;
+            }
+        }
+    }
+    return res;
+}
+
+// 雷蛇 90 字节无线协议（OpenRazer 规范：Feature Report 0x00, Class 0x07, Cmd 0x80/0x84）
+ProtocolQueryResult run_razer_90(const HidDeviceInfo& info, bool verbose) {
+    ProtocolQueryResult res;
+    if (info.feature_report_len < 90) return res;
+
+    HidDevice dev;
+    if (!dev.open(info.path, true)) return res;
+
+    auto razer_cmd = [&](uint8_t tx_id, uint8_t cmd_id, uint8_t& out_val) -> bool {
+        std::array<uint8_t, 91> pkt{};
+        pkt[0] = 0x00; // Report ID
+        pkt[1] = 0x00; // Status = new command
+        pkt[2] = tx_id;
+        pkt[6] = 0x02; // data size
+        pkt[7] = 0x07; // command class = power
+        pkt[8] = cmd_id;
+
+        uint8_t crc = 0;
+        for (size_t i = 3; i <= 88; ++i) crc ^= pkt[i];
+        pkt[89] = crc;
+
+        if (!dev.set_feature(pkt)) return false;
+        Sleep(35);
+        std::vector<uint8_t> resp;
+        if (!dev.get_feature(resp, 0x00) || resp.size() < 91) return false;
+        if (resp[1] != 0x02 || resp[7] != 0x07 || resp[8] != cmd_id) return false; // 0x02 = success + echo class/cmd
+        out_val = resp[10];
+        return true;
+    };
+
+    const uint8_t tx_ids[] = {0x1F, 0x3F, 0xFF};
+    for (uint8_t tx : tx_ids) {
+        uint8_t raw_bat = 0;
+        if (razer_cmd(tx, 0x80, raw_bat)) {
+            int pct = static_cast<int>((static_cast<int>(raw_bat) * 100 + 127) / 255);
+            pct = std::clamp(pct, 0, 100);
+            uint8_t raw_chg = 0;
+            bool chg = razer_cmd(tx, 0x84, raw_chg) && (raw_chg != 0);
+            if (pct == 0 && !chg) continue; // 鼠标关机/休眠常回 0
+
+            res.ok = true;
+            res.percent = static_cast<uint8_t>(pct);
+            res.charging = chg;
+            if (verbose) std::printf("[Razer] %04X:%04X tx=0x%02X -> %u%% chg=%d\n", info.vid, info.pid, tx, *res.percent, chg);
+            return res;
+        }
+    }
+    return res;
+}
+
+// 盖世小鸡 2.4G 复合接收器（如 Cyclone 2 VID 3537: 发送 0F F2 心跳，读取 Report ID 0x12 字节 35/36）
+ProtocolQueryResult run_gamesir_24g(const HidDeviceInfo& info, bool verbose) {
+    ProtocolQueryResult res;
+    HidDevice dev;
+    if (!dev.open(info.path, true)) return res;
+
+    dev.flush_input();
+    std::array<uint8_t, 65> ka{};
+    ka[0] = 0x00;
+    ka[1] = 0x0F;
+    ka[2] = 0xF2;
+    dev.write(ka, 180);
+
+    // 若报告本身带 Report ID 0x0F 也兼容发送一次
+    std::array<uint8_t, 64> ka2{};
+    ka2[0] = 0x0F;
+    ka2[1] = 0xF2;
+    dev.write(ka2, 180);
+
+    std::vector<uint8_t> resp;
+    for (int i = 0; i < 12; ++i) {
+        size_t n = dev.read(resp, 100);
+        if (n < 38) continue;
+        // Input Report ID 0x12 (带/不带前导 0x00 兼容)
+        size_t off = (resp[0] == 0x12) ? 0 : ((n >= 39 && resp[1] == 0x12) ? 1 : static_cast<size_t>(-1));
+        if (off == static_cast<size_t>(-1)) continue;
+
+        uint8_t chg_byte = resp[off + 35];
+        uint8_t bat_byte = resp[off + 36];
+        bool is_charging = (chg_byte != 0x00 && chg_byte != 0x02);
+
+        res.ok = true;
+        res.charging = is_charging;
+        if (bat_byte <= 100) {
+            res.percent = bat_byte;
+        } else if (chg_byte == 0x02) {
+            res.percent = 100;
+            res.charging = false;
+        } else if (bat_byte == 0xFF && is_charging) {
+            // 仅报告正在充电无百分比 -> 触发前端旋转绿色圆弧动画
+            res.percent = std::nullopt;
+        }
+        if (verbose) {
+            std::printf("[GameSir24G] %04X:%04X -> chg_byte=0x%02X bat_byte=%u\n",
+                        info.vid, info.pid, chg_byte, bat_byte);
+        }
+        return res;
+    }
+    return res;
+}
+
+// Sony DualShock 4 / DualSense（含切换为 DS4 模式的第三方 2.4G 手柄如易速马/盖世小鸡）
+ProtocolQueryResult run_sony_pad(const HidDeviceInfo& info, bool verbose) {
+    ProtocolQueryResult res;
+    HidDevice dev;
+    if (!dev.open(info.path, false)) {
+        if (!dev.open(info.path, true)) return res;
+    }
+
+    std::vector<uint8_t> resp;
+    for (int tries = 0; tries < 6; ++tries) {
+        size_t n = dev.read(resp, 120);
+        if (n < 32) continue;
+
+        bool is_ds5 = (info.pid == 0x0CE6 || info.pid == 0x0DF2);
+        if (is_ds5) {
+            // DualSense: USB Report 0x01 byte 53, BT Report 0x31 byte 54
+            size_t idx = (resp[0] == 0x01 && n > 53) ? 53 : ((resp[0] == 0x31 && n > 54) ? 54 : 0);
+            if (idx > 0) {
+                uint8_t b = resp[idx];
+                uint8_t level = b & 0x0F;      // 0..10
+                uint8_t state = (b >> 4) & 0x0F; // 1=charging, 2=full
+                res.ok = true;
+                res.charging = (state == 1);
+                res.percent = static_cast<uint8_t>(std::min(100, static_cast<int>(level) * 10 + 5));
+                if (state == 2) { res.percent = 100; res.charging = false; }
+                if (verbose) std::printf("[DualSense] %04X:%04X -> %u%% chg=%d\n", info.vid, info.pid, *res.percent, res.charging);
+                return res;
+            }
+        } else {
+            // DualShock 4 (054C:05C4 / 09CC): USB Report 0x01 byte 30, BT Report 0x11 byte 32
+            size_t idx = (resp[0] == 0x01 && n > 30) ? 30 : ((resp[0] == 0x11 && n > 32) ? 32 : 0);
+            if (idx > 0) {
+                uint8_t b = resp[idx];
+                bool cable = (b & 0x10) != 0;
+                uint8_t level = b & 0x0F; // USB: 0..10 (11=full), BT: 0..9
+                int pct = cable ? std::min(100, static_cast<int>(level) * 10)
+                                : std::min(100, static_cast<int>(level) * 10 + 5);
+                res.ok = true;
+                res.charging = cable && (level < 11);
+                res.percent = static_cast<uint8_t>(pct);
+                if (verbose) std::printf("[DS4] %04X:%04X -> %u%% chg=%d\n", info.vid, info.pid, *res.percent, res.charging);
+                return res;
+            }
+        }
+    }
+    return res;
+}
+
+// 迈从 MCHOSE V3 协议族（如 A7 V3 Pro 3837:1018，走 FF01:0001 64字节 Report ID 0x4D + XOR 校验）
+ProtocolQueryResult run_mchose_v3(const HidDeviceInfo& info, bool verbose) {
+    ProtocolQueryResult res;
+    HidDevice dev;
+    if (!dev.open(info.path, true)) {
+        if (verbose) std::printf("[MCHOSE-V3] open failed %04X:%04X (err=%lu)\n", info.vid, info.pid, GetLastError());
+        return res;
+    }
+
+    auto make_v3_pkt = [](uint16_t cmd_le) {
+        std::array<uint8_t, 64> pkt{};
+        pkt[0] = 0x4D; // Report ID
+        pkt[1] = 0x01; // Version
+        pkt[2] = 0x01; // Flags: XOR checksum enabled
+        pkt[3] = 0x00; // Payload length N = 0
+        pkt[4] = static_cast<uint8_t>(cmd_le & 0xFF);
+        pkt[5] = static_cast<uint8_t>((cmd_le >> 8) & 0xFF);
+        pkt[6] = 0x00; // bizCode
+        pkt[7] = 0x00; // seq
+        uint8_t x = 0;
+        for (size_t i = 2; i <= 7; ++i) x ^= pkt[i];
+        pkt[8] = x;
+        return pkt;
+    };
+
+    auto parse_v3_resp = [&](const std::vector<uint8_t>& resp) -> bool {
+        if (resp.size() < 14 || resp[0] != 0x4D || resp[1] != 0x01) return false;
+        uint8_t flags = resp[2];
+        uint8_t plen  = resp[3];
+        uint16_t cmd  = static_cast<uint16_t>(resp[4] | (static_cast<uint16_t>(resp[5]) << 8));
+
+        if (verbose) {
+            std::printf("[MCHOSE-V3 RX] cmd=0x%04X plen=%u:", cmd, plen);
+            size_t lim = std::min<size_t>(resp.size(), 24);
+            for (size_t i = 0; i < lim; ++i) std::printf(" %02X", resp[i]);
+            std::printf("\n");
+        }
+
+        // 校验 XOR（flags == 0x01 且长度在帧内）
+        if (flags == 0x01 && static_cast<size_t>(8 + plen) < resp.size()) {
+            uint8_t x = 0;
+            for (size_t i = 2; i < static_cast<size_t>(8 + plen); ++i) x ^= resp[i];
+            if (x != resp[static_cast<size_t>(8 + plen)]) return false;
+        }
+
+        // 跳过 0x0900 DeviceInfo 帧（其 resp[8..9] 为 VID 37 38，并非电量帧）
+        if (cmd == 0x0900 && resp[8] == 0x37 && resp[9] == 0x38) return false;
+
+        // 电池状态帧（如 0x0600 推送/应答）：data[11] 为充电状态(0/1)，data[12] 为电量(0..100)
+        if (plen >= 5 && resp[11] <= 0x02 && resp[12] <= 100) {
+            if (resp[12] == 0 && resp[11] == 0) return false; // 未连接/未就绪空值
+            res.ok = true;
+            res.charging = (resp[11] != 0);
+            res.percent = resp[12];
+            if (verbose) {
+                std::printf("[MCHOSE-V3] %04X:%04X -> %u%% chg=%d\n",
+                            info.vid, info.pid, *res.percent, res.charging ? 1 : 0);
+            }
+            return true;
+        }
+        return false;
+    };
+
+    // 优先尝试状态/电量查询指令（0x0600 与兼容变体），并兼容中断写读与 Feature Report 两种通道
+    const uint16_t cmds[] = {0x0600, 0x0006, 0x0400, 0x0200};
+    for (uint16_t cmd : cmds) {
+        auto pkt = make_v3_pkt(cmd);
+        dev.flush_input(4);
+        if (dev.write(pkt, 200)) {
+            std::vector<uint8_t> resp;
+            for (int t = 0; t < 4; ++t) {
+                if (dev.read(resp, 130) == 0) break;
+                if (parse_v3_resp(resp)) return res;
+            }
+        }
+        if (info.feature_report_len >= 64 && dev.set_feature(pkt)) {
+            Sleep(25);
+            std::vector<uint8_t> resp;
+            if (dev.get_feature(resp, 0x4D) && parse_v3_resp(resp)) return res;
+        }
+    }
+    return res;
+}
+
+// 华硕 ASUS ROG 无线键盘 / 鼠标协议（VID 0B05, FF00:0001, 65B）
+// - 键盘查询: 00 12 01；鼠标查询: 00 12 07
+// - ROG FALCHION (193E/193C/1B04): 精确电量在 off+10，充电位在 off+8（off+5 为 0..10 粗档位）
+// - 其他 ROG 键盘/鼠标: 电量常在 off+5（0..100 或 0..4 档位），充电位在 off+8 或 off+4
+ProtocolQueryResult run_asus_rog(const DeviceProtocolRule& rule, const HidDeviceInfo& info, bool verbose) {
+    ProtocolQueryResult res;
+    HidDevice dev;
+    if (!dev.open(info.path, true)) {
+        if (verbose) std::printf("[ASUS-ROG] open failed %04X:%04X (err=%lu)\n", info.vid, info.pid, GetLastError());
+        return res;
+    }
+
+    const bool is_falchion = (info.pid == 0x193E || info.pid == 0x193C || info.pid == 0x1B04);
+    std::vector<uint8_t> subcmds;
+    if (rule.kind == DeviceKind::Mouse) {
+        subcmds = {0x07, 0x01};
+    } else {
+        subcmds = {0x01, 0x07};
+    }
+
+    for (uint8_t sub : subcmds) {
+        std::array<uint8_t, 65> pkt{};
+        pkt[0] = 0x00; // Report ID
+        pkt[1] = 0x12; // ROG status command
+        pkt[2] = sub;  // 0x01 = keyboard, 0x07 = mouse
+
+        dev.flush_input(4);
+        if (!dev.write(pkt, 220)) continue;
+
+        std::vector<uint8_t> resp;
+        for (int t = 0; t < 5; ++t) {
+            size_t n = dev.read(resp, 160);
+            if (n < 12) continue;
+
+            // 兼容带/不带前导 Report ID 0x00
+            size_t off = (resp[0] == 0x12 && resp[1] == sub) ? 0
+                       : ((resp[1] == 0x12 && resp[2] == sub) ? 1 : static_cast<size_t>(-1));
+            if (off == static_cast<size_t>(-1)) continue;
+
+            if (verbose) {
+                std::printf("[ASUS-ROG RX] sub=0x%02X (off=%zu):", sub, off);
+                size_t lim = std::min<size_t>(resp.size(), 18);
+                for (size_t i = 0; i < lim; ++i) std::printf(" %02X", resp[i]);
+                std::printf("\n");
+            }
+
+            if (is_falchion && off + 10 < n) {
+                uint8_t exact = resp[off + 10];
+                uint8_t coarse = resp[off + 5];
+                uint8_t chg_b = resp[off + 8];
+                int pct = -1;
+                if (exact > 0 && exact <= 100) {
+                    pct = exact;
+                } else if (coarse <= 10) {
+                    pct = static_cast<int>(coarse) * 10;
+                }
+                if (pct >= 0 && pct <= 100) {
+                    res.ok = true;
+                    res.percent = static_cast<uint8_t>(pct);
+                    res.charging = (chg_b == 1);
+                    if (verbose) {
+                        std::printf("[ASUS-ROG] Falchion %04X:%04X -> %u%% chg=%d\n",
+                                    info.vid, info.pid, *res.percent, res.charging ? 1 : 0);
+                    }
+                    return res;
+                }
+            } else if (off + 8 < n) {
+                uint8_t b5 = resp[off + 5];
+                uint8_t chg_b = (sub == 0x07) ? resp[off + 4] : resp[off + 8];
+                int pct = -1;
+                if (b5 > 0 && b5 <= 100) {
+                    pct = (b5 <= 4 && sub == 0x07) ? (static_cast<int>(b5) * 25) : static_cast<int>(b5);
+                }
+                if (pct > 0 && pct <= 100) {
+                    res.ok = true;
+                    res.percent = static_cast<uint8_t>(pct);
+                    res.charging = (chg_b == 1);
+                    if (verbose) {
+                        std::printf("[ASUS-ROG] %04X:%04X -> %u%% chg=%d\n",
+                                    info.vid, info.pid, *res.percent, res.charging ? 1 : 0);
+                    }
+                    return res;
+                }
+            }
+        }
+    }
+    return res;
+}
+
+// 迈从 / BY 旧版 20 字节 0x4A 协议（Report ID 0x13, Cmd 0x4A, 电量在 byte 5, 充电位在 byte 6 高四位）
+ProtocolQueryResult run_mchose_legacy(const HidDeviceInfo& info, bool verbose) {
+    ProtocolQueryResult res;
+    HidDevice dev;
+    if (!dev.open(info.path, true)) return res;
+
+    std::array<uint8_t, 20> pkt{};
+    pkt[0] = 0x13;
+    pkt[1] = 0x4A;
+    pkt[2] = 0x01;
+    pkt[19] = 0x5E; // 0x13 + 0x4A + 0x01 = 0x5E
+
+    auto parse = [&](const std::vector<uint8_t>& r) -> bool {
+        if (r.size() < 7) return false;
+        size_t off = (r[0] == 0x13 && r[1] == 0x4A) ? 0
+                   : ((r.size() >= 8 && r[1] == 0x13 && r[2] == 0x4A) ? 1 : static_cast<size_t>(-1));
+        if (off == static_cast<size_t>(-1)) return false;
+        uint8_t bat = r[off + 5];
+        uint8_t st  = r[off + 6];
+        if (bat == 0 || bat > 100) return false;
+        res.ok = true;
+        res.percent = bat;
+        res.charging = ((st & 0xF0) == 0x10);
+        if (verbose) std::printf("[MCHOSE-4A] %04X:%04X -> %u%% chg=%d\n", info.vid, info.pid, bat, res.charging);
+        return true;
+    };
+
+    dev.flush_input(4);
+    if (dev.write(pkt, 200)) {
+        std::vector<uint8_t> r;
+        for (int t = 0; t < 4; ++t) {
+            if (dev.read(r, 140) == 0) break;
+            if (parse(r)) return res;
+        }
+    }
+    if (info.feature_report_len >= 20 && dev.set_feature(pkt)) {
+        Sleep(25);
+        std::vector<uint8_t> r;
+        if (dev.get_feature(r, 0x13) && parse(r)) return res;
+    }
+    return res;
+}
+
+// 赛睿 SteelSeries 无线鼠标（Aerox 3/5/9, Rival 3 Wireless, Prime Wireless; rivalcfg 0xD2 / 0x92）
+ProtocolQueryResult run_steelseries_mouse(const HidDeviceInfo& info, bool verbose) {
+    ProtocolQueryResult res;
+    HidDevice dev;
+    if (!dev.open(info.path, true)) return res;
+
+    const uint8_t cmds[] = {0xD2, 0x92};
+    for (uint8_t cmd : cmds) {
+        std::array<uint8_t, 65> pkt{};
+        pkt[0] = 0x00;
+        pkt[1] = cmd;
+        dev.flush_input(4);
+        if (!dev.write(pkt, 180)) continue;
+
+        std::vector<uint8_t> r;
+        for (int t = 0; t < 4; ++t) {
+            if (dev.read(r, 140) < 3) break;
+            size_t off = (r[0] == cmd) ? 0 : ((r[1] == cmd) ? 1 : static_cast<size_t>(-1));
+            if (off == static_cast<size_t>(-1) || off + 1 >= r.size()) continue;
+            uint8_t b = r[off + 1];
+            bool chg = (b & 0x80) != 0;
+            uint8_t raw = b & 0x7F;
+            if (raw == 0) continue; // 鼠标关机/未连接
+            int pct = (raw <= 21) ? std::clamp((static_cast<int>(raw) - 1) * 5, 0, 100)
+                                  : std::clamp(static_cast<int>(raw), 0, 100);
+            res.ok = true;
+            res.percent = static_cast<uint8_t>(pct);
+            res.charging = chg;
+            if (verbose) std::printf("[SteelSeries-Mouse] %04X:%04X cmd=0x%02X -> %u%% chg=%d\n", info.vid, info.pid, cmd, *res.percent, chg);
+            return res;
+        }
+    }
+    return res;
+}
+
+// 赛睿 SteelSeries 无线耳机（Arctis 7/7+/9/Pro/Nova 5/7/Pro）
+ProtocolQueryResult run_steelseries_headset(const HidDeviceInfo& info, bool verbose) {
+    ProtocolQueryResult res;
+    HidDevice dev;
+    if (!dev.open(info.path, true)) return res;
+
+    // 1. Nova / Gen2 系列：发送 00 B0 或 06 B0
+    const std::array<std::pair<uint8_t, uint8_t>, 3> probes = {{
+        {0x00, 0xB0},
+        {0x06, 0xB0},
+        {0x06, 0x18}, // Legacy Arctis 7/9
+    }};
+
+    for (auto [b0, b1] : probes) {
+        std::array<uint8_t, 65> pkt{};
+        pkt[0] = b0;
+        pkt[1] = b1;
+        dev.flush_input(4);
+        if (!dev.write(pkt, 180)) continue;
+
+        std::vector<uint8_t> r;
+        for (int t = 0; t < 4; ++t) {
+            size_t n = dev.read(r, 150);
+            if (n < 5) break;
+
+            if (b1 == 0xB0) {
+                size_t off = (r[0] == 0xB0) ? 0 : ((r[1] == 0xB0) ? 1 : static_cast<size_t>(-1));
+                if (off == static_cast<size_t>(-1) || off + 3 >= n) continue;
+                uint8_t conn = r[off + 1];
+                uint8_t raw  = r[off + 2];
+                uint8_t chg  = r[off + 3];
+                if (conn == 0 && raw == 0) continue; // 耳机未开机
+                int pct = (raw <= 4) ? (static_cast<int>(raw) * 25)
+                                     : (raw <= 100 ? static_cast<int>(raw) : -1);
+                if (pct >= 0) {
+                    res.ok = true;
+                    res.percent = static_cast<uint8_t>(pct);
+                    res.charging = (chg == 1 || chg == 3);
+                    if (verbose) std::printf("[SteelSeries-Nova] %04X:%04X -> %u%% chg=%d\n", info.vid, info.pid, *res.percent, res.charging);
+                    return res;
+                }
+            } else if (b1 == 0x18) {
+                size_t off = (r[0] == 0x06 && r[1] == 0x18) ? 0
+                           : ((r[1] == 0x06 && r[2] == 0x18) ? 1 : static_cast<size_t>(-1));
+                if (off == static_cast<size_t>(-1) || off + 3 >= n) continue;
+                uint8_t bat = r[off + 2];
+                if (bat > 0 && bat <= 100) {
+                    res.ok = true;
+                    res.percent = bat;
+                    res.charging = (r[off + 3] == 1);
+                    if (verbose) std::printf("[SteelSeries-Arctis] %04X:%04X -> %u%% chg=%d\n", info.vid, info.pid, bat, res.charging);
+                    return res;
+                }
+            }
+        }
+    }
+    return res;
+}
+
+// 极度未知 HyperX 无线耳机（Cloud Alpha Wireless / Cloud II·III Wireless / Cloud Flight）
+ProtocolQueryResult run_hyperx_headset(const HidDeviceInfo& info, bool verbose) {
+    ProtocolQueryResult res;
+    HidDevice dev;
+    if (!dev.open(info.path, true)) return res;
+
+    // 1. Cloud Alpha Wireless (21 BB 0B)
+    {
+        std::array<uint8_t, 32> pkt{};
+        pkt[0] = 0x21;
+        pkt[1] = 0xBB;
+        pkt[2] = 0x0B;
+        dev.flush_input(4);
+        if (dev.write(pkt, 180)) {
+            std::vector<uint8_t> r;
+            for (int t = 0; t < 4; ++t) {
+                size_t n = dev.read(r, 150);
+                if (n < 5) break;
+                size_t off = (r[0] == 0x21 && r[1] == 0xBB && r[2] == 0x0B) ? 0
+                           : ((n >= 6 && r[1] == 0x21 && r[2] == 0xBB && r[3] == 0x0B) ? 1 : static_cast<size_t>(-1));
+                if (off != static_cast<size_t>(-1) && r[off + 3] > 0 && r[off + 3] <= 100) {
+                    res.ok = true;
+                    res.percent = r[off + 3];
+                    res.charging = (off + 4 < n && r[off + 4] == 1);
+                    if (verbose) std::printf("[HyperX-Alpha] %04X:%04X -> %u%%\n", info.vid, info.pid, *res.percent);
+                    return res;
+                }
+            }
+        }
+    }
+
+    // 2. Cloud II / III / Flight Wireless (0C 02 03 01 00 16)
+    {
+        std::array<uint8_t, 64> pkt{};
+        pkt[0] = 0x0C;
+        pkt[1] = 0x02;
+        pkt[2] = 0x03;
+        pkt[3] = 0x01;
+        pkt[4] = 0x00;
+        pkt[5] = 0x16;
+        dev.flush_input(4);
+        if (dev.write(pkt, 180)) {
+            std::vector<uint8_t> r;
+            for (int t = 0; t < 4; ++t) {
+                size_t n = dev.read(r, 150);
+                if (n < 8) break;
+                size_t off = (r[0] == 0x0C && r[1] == 0x02) ? 0
+                           : ((n >= 9 && r[1] == 0x0C && r[2] == 0x02) ? 1 : static_cast<size_t>(-1));
+                if (off != static_cast<size_t>(-1) && off + 6 < n && r[off + 6] > 0 && r[off + 6] <= 100) {
+                    res.ok = true;
+                    res.percent = r[off + 6];
+                    if (verbose) std::printf("[HyperX-Cloud] %04X:%04X -> %u%%\n", info.vid, info.pid, *res.percent);
+                    return res;
+                }
+            }
+        }
+    }
+    return res;
+}
+
+// 海盗船 Corsair 无线耳机（VOID / VOID Pro / VOID Elite / HS70 / HS80 / Virtuoso）
+ProtocolQueryResult run_corsair_headset(const HidDeviceInfo& info, bool verbose) {
+    ProtocolQueryResult res;
+    HidDevice dev;
+    if (!dev.open(info.path, true)) return res;
+
+    // 1. Corsair VOID / HS70 系列（C9 64）
+    {
+        std::array<uint8_t, 64> pkt{};
+        pkt[0] = 0xC9;
+        pkt[1] = 0x64;
+        dev.flush_input(4);
+        if (dev.write(pkt, 180)) {
+            std::vector<uint8_t> r;
+            for (int t = 0; t < 4; ++t) {
+                size_t n = dev.read(r, 150);
+                if (n < 5) break;
+                size_t off = (r[0] == 0xC9 || r[0] == 0x64) ? 0
+                           : ((r[1] == 0xC9 || r[1] == 0x64) ? 1 : static_cast<size_t>(-1));
+                if (off != static_cast<size_t>(-1) && off + 4 < n) {
+                    uint8_t state = r[off + 4];
+                    if (state == 0) continue; // 关机/未连
+                    uint8_t bat = r[off + 2] & 0x7F; // bit 7 为麦克风收起状态位
+                    if (bat <= 100) {
+                        res.ok = true;
+                        res.percent = bat;
+                        res.charging = (state == 4 || state == 5);
+                        if (verbose) std::printf("[Corsair-VOID] %04X:%04X -> %u%% chg=%d\n", info.vid, info.pid, bat, res.charging);
+                        return res;
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Slipstream 系列（HS80 / Virtuoso: 08 02 0F 或 11 02 0F）
+    const uint8_t rids[] = {0x08, 0x11};
+    for (uint8_t rid : rids) {
+        std::array<uint8_t, 64> pkt{};
+        pkt[0] = rid;
+        pkt[1] = 0x02;
+        pkt[2] = 0x0F;
+        dev.flush_input(4);
+        if (!dev.write(pkt, 180)) continue;
+        std::vector<uint8_t> r;
+        for (int t = 0; t < 4; ++t) {
+            size_t n = dev.read(r, 150);
+            if (n < 7) break;
+            if (r[0] == rid && r[1] == 0x02 && r[2] == 0x0F) {
+                uint16_t raw = static_cast<uint16_t>(r[4] | (static_cast<uint16_t>(r[5]) << 8));
+                int pct = (raw > 100 && raw <= 1000) ? (raw / 10) : static_cast<int>(raw);
+                if (pct > 0 && pct <= 100) {
+                    res.ok = true;
+                    res.percent = static_cast<uint8_t>(pct);
+                    if (verbose) std::printf("[Corsair-Slip] %04X:%04X -> %u%%\n", info.vid, info.pid, *res.percent);
+                    return res;
+                }
+            }
+        }
+    }
+    return res;
+}
+
+// Nintendo Switch Pro 手柄（057E:2009，含切换至 Switch 模式的易速马/盖世小鸡/八位堂 2.4G 手柄）
+ProtocolQueryResult run_switch_pro(const HidDeviceInfo& info, bool verbose) {
+    ProtocolQueryResult res;
+    HidDevice dev;
+    if (!dev.open(info.path, false)) {
+        if (!dev.open(info.path, true)) return res;
+    }
+
+    std::vector<uint8_t> r;
+    for (int t = 0; t < 6; ++t) {
+        size_t n = dev.read(r, 120);
+        if (n < 4) continue;
+        // Input Report 0x30 (Full) 或 0x21 (Subcommand reply): byte 2 高四位含电量与充电位
+        if (r[0] == 0x30 || r[0] == 0x21) {
+            uint8_t hi = (r[2] >> 4) & 0x0F;
+            bool chg = (hi & 0x01) != 0;
+            uint8_t tier = hi & 0x0E; // 8=Full, 6=Med, 4=Low, 2=Crit, 0=Empty
+            uint8_t pct = 5;
+            if (tier >= 8) pct = 100;
+            else if (tier >= 6) pct = 75;
+            else if (tier >= 4) pct = 50;
+            else if (tier >= 2) pct = 25;
+
+            res.ok = true;
+            res.percent = pct;
+            res.charging = chg;
+            if (verbose) std::printf("[SwitchPro] %04X:%04X -> %u%% chg=%d\n", info.vid, info.pid, pct, chg);
+            return res;
+        }
+    }
+    return res;
+}
+
+// 北通 BETOP 无线手柄 2.4G 协议（鲲鹏 KP20/KP20D/KP20EB/KP40/KP40D/KP50/KP70 等，VID 20BC）
+// Windows 下其厂商通道 UsagePage 常被字节序反写为 0x00FF（或标准 0xFF00），Usage 常为 0x0003
+// 发送 02 15 00... 查询状态报告 -> 响应帧 byte[1]==0x15: byte[2]=电量(0..100), byte[4]&0x0F!=0 表示充电中
+ProtocolQueryResult run_betop_24g(const HidDeviceInfo& info, bool verbose) {
+    ProtocolQueryResult res;
+    HidDevice dev;
+    if (!dev.open(info.path, true)) return res;
+
+    dev.flush_input(20);
+
+    std::array<uint8_t, 64> pkt{};
+    pkt[0] = 0x02; // report_id
+    pkt[1] = 0x15; // header = (subcmd 0x1 << 4) | cmd 0x5
+    if (!dev.write(pkt, 240)) {
+        pkt[0] = 0x00;
+        if (!dev.write(pkt, 240)) return res;
+    }
+
+    std::vector<uint8_t> r;
+    for (int t = 0; t < 18; ++t) {
+        size_t n = dev.read(r, 90);
+        if (n < 5) break;
+        if ((r[0] == 0x02 || r[0] == 0x00) && r[1] == 0x15 && r[2] <= 100 && !(r[2] == 0 && r[4] == 0)) {
+            res.ok = true;
+            res.percent = r[2];
+            res.charging = (r[4] & 0x0F) != 0;
+            if (verbose) {
+                std::printf("[BETOP-2.4G] %04X:%04X -> %u%% chg=%d (raw=%02X %02X %02X %02X %02X)\n",
+                            info.vid, info.pid, *res.percent, res.charging ? 1 : 0,
+                            r[0], r[1], r[2], r[3], r[4]);
+            }
+            return res;
+        }
+    }
+    return res;
+}
+
+#ifdef BL_BUILD_SETUP
+DeviceKind infer_device_kind(const HidDeviceInfo& info, DeviceKind fallback) {
+    std::string p = wide_to_utf8(info.product);
+    for (char& c : p) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+
+    if (p.find("mouse") != std::string::npos || p.find("mice") != std::string::npos) return DeviceKind::Mouse;
+    if (p.find("headset") != std::string::npos || p.find("headphone") != std::string::npos ||
+        p.find("audio") != std::string::npos || p.find("ear") != std::string::npos ||
+        p.find("buds") != std::string::npos) return DeviceKind::Headset;
+    if (p.find("keyboard") != std::string::npos || p.find("keychron") != std::string::npos ||
+        p.find("kb") != std::string::npos) return DeviceKind::Keyboard;
+    if (p.find("gamepad") != std::string::npos || p.find("controller") != std::string::npos ||
+        p.find("joy") != std::string::npos || p.find("pad") != std::string::npos) return DeviceKind::Gamepad;
+
+    if (info.usage_page == 0x0001 && info.usage == 0x0002) return DeviceKind::Mouse;
+    if (info.usage_page == 0x0001 && info.usage == 0x0006) return DeviceKind::Keyboard;
+    if (info.usage_page == 0x0001 && info.usage == 0x0005) return DeviceKind::Gamepad;
+    return fallback;
+}
+
+bool is_vendor_up_any_endian(uint16_t up) {
+    return up >= 0xFF00 || (up & 0x00FFu) == 0x00FFu;
+}
+#endif
+
+std::optional<int> extract_json_int(const std::string& json, const char* key) {
+    std::string needle = std::string("\"") + key + "\"";
+    size_t pos = json.find(needle);
+    if (pos == std::string::npos) return std::nullopt;
+    pos = json.find(':', pos + needle.size());
+    if (pos == std::string::npos) return std::nullopt;
+    ++pos;
+    while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t')) ++pos;
+    if (pos >= json.size()) return std::nullopt;
+    if (json.compare(pos, 4, "true") == 0) return 1;
+    if (json.compare(pos, 5, "false") == 0) return 0;
+
+    bool neg = false;
+    if (json[pos] == '-') { neg = true; ++pos; }
+    if (pos >= json.size() || !std::isdigit(static_cast<unsigned char>(json[pos]))) return std::nullopt;
+    int val = 0;
+    while (pos < json.size() && std::isdigit(static_cast<unsigned char>(json[pos]))) {
+        val = val * 10 + (json[pos] - '0');
+        ++pos;
+    }
+    return neg ? -val : val;
+}
+
+std::optional<std::string> extract_json_string(const std::string& json, const char* key) {
+    std::string needle = std::string("\"") + key + "\"";
+    size_t pos = json.find(needle);
+    if (pos == std::string::npos) return std::nullopt;
+    pos = json.find(':', pos + needle.size());
+    if (pos == std::string::npos) return std::nullopt;
+    size_t q1 = json.find('"', pos + 1);
+    if (q1 == std::string::npos) return std::nullopt;
+    size_t q2 = json.find('"', q1 + 1);
+    if (q2 == std::string::npos) return std::nullopt;
+    return json.substr(q1 + 1, q2 - q1 - 1);
+}
+
+std::array<uint8_t, 65> build_rawm_query_packet(bool channel0) {
+    std::array<uint8_t, 65> pkt{};
+    uint64_t ts = static_cast<uint64_t>(unix_now_sec());
+    size_t off = 1;
+    pkt[0] = 0x00;
+    if (channel0) pkt[off++] = 0xC0; // PACKET_TYPE_EXTENDED | channel 0 (鼠标)
+    pkt[off++] = 0x8D;               // PACKET_TYPE_EVENT_DATA | 13 bytes
+    pkt[off++] = 0x01;               // CMD_QUERY
+    pkt[off++] = 0x0D;
+    pkt[off++] = 0x03;               // OS = PC
+    pkt[off++] = 0x00;
+    pkt[off++] = 0x00;
+    for (int i = 0; i < 8; ++i) {
+        pkt[off + i] = static_cast<uint8_t>((ts >> (i * 8)) & 0xFF);
+    }
+    return pkt;
+}
+
+std::array<uint8_t, 65> build_rawm_ping_packet(bool channel0) {
+    std::array<uint8_t, 65> pkt{};
+    size_t off = 1;
+    pkt[0] = 0x00;
+    if (channel0) pkt[off++] = 0xC0;
+    pkt[off++] = 0x84; // PACKET_TYPE_EVENT_DATA | 4 bytes
+    pkt[off++] = 0x0E;
+    pkt[off++] = 0x04;
+    pkt[off++] = 0x00;
+    pkt[off++] = 0x00;
+    return pkt;
+}
+
+void dump_rawm_hex_line(const char* prefix, const std::vector<uint8_t>& buf) {
+    std::printf("%s (%zuB):", prefix, buf.size());
+    size_t limit = std::min<size_t>(buf.size(), 36);
+    for (size_t i = 0; i < limit; ++i) std::printf(" %02X", buf[i]);
+    if (buf.size() > limit) std::printf(" ...");
+    std::printf("\n");
+}
+
+void extract_rawm_event_bytes(const std::vector<uint8_t>& resp, std::string& stream,
+                              ProtocolQueryResult& out) {
+    if (resp.size() < 3) return;
+    const size_t limit = std::min<size_t>(resp.size(), 33);
+    size_t i = 1; // 跳过 Report ID 0x00
+    while (i < limit) {
+        uint8_t hdr = resp[i];
+        if (hdr == 0x00) break;
+
+        uint8_t ptype = hdr & 0xC0;
+        if (ptype == 0xC0) {
+            ++i;
+            continue;
+        }
+        if (ptype == 0x40) break; // PACKET_TYPE_BUFFER_SIZE (流控包)
+        if (ptype == 0x80) {
+            size_t len = hdr & 0x3F;
+            ++i;
+            if (len == 0 || i + len > limit) break;
+
+            // 检测实时推送事件 CMD_NOTIFY: [0x0B, ..., 17, percent, charging]
+            if (len >= 5 && resp[i] == 0x0B) {
+                for (size_t k = i + 1; k + 2 < i + len; ++k) {
+                    if (resp[k] == 17 && resp[k + 1] <= 100 && resp[k + 2] <= 1) {
+                        out.ok = true;
+                        out.percent = resp[k + 1];
+                        out.charging = (resp[k + 2] == 1);
+                    }
+                }
+            }
+            stream.append(reinterpret_cast<const char*>(resp.data() + i), len);
+            break;
+        }
+        break;
+    }
+}
+
+bool try_parse_rawm_json(const std::string& stream, ProtocolQueryResult& out, bool verbose) {
+    size_t pos = 0;
+    while ((pos = stream.find('{', pos)) != std::string::npos) {
+        int depth = 0;
+        size_t end = std::string::npos;
+        for (size_t j = pos; j < stream.size(); ++j) {
+            if (stream[j] == '{') ++depth;
+            else if (stream[j] == '}') {
+                --depth;
+                if (depth == 0) {
+                    end = j;
+                    break;
+                }
+            }
+        }
+        if (end == std::string::npos) break;
+
+        std::string obj = stream.substr(pos, end - pos + 1);
+        if (verbose) std::printf("[RAWM] JSON payload: %s\n", obj.c_str());
+
+        auto bat = extract_json_int(obj, "battery");
+        if (!bat.has_value()) bat = extract_json_int(obj, "bat");
+        if (!bat.has_value()) bat = extract_json_int(obj, "bl");
+
+        auto dn = extract_json_string(obj, "dn");
+        if (dn.has_value() && !dn->empty()) {
+            out.device_name = *dn;
+        }
+
+        if (bat.has_value() && *bat >= 0 && *bat <= 100) {
+            out.ok = true;
+            out.percent = static_cast<uint8_t>(*bat);
+            auto chr = extract_json_int(obj, "chr");
+            if (!chr.has_value()) chr = extract_json_int(obj, "charging");
+            out.charging = (chr.value_or(0) != 0);
+            return true;
+        }
+        pos = end + 1;
+    }
+    return false;
+}
+
+ProtocolQueryResult query_rawm_channel(HidDevice& dev, bool channel0, bool verbose) {
+    ProtocolQueryResult res;
+    dev.flush_input();
+
+    auto q = build_rawm_query_packet(channel0);
+    auto ping = build_rawm_ping_packet(channel0);
+    if (!dev.write(q, 200)) {
+        if (verbose) std::printf("[RAWM] write CMD_QUERY (ch0=%d) failed\n", channel0 ? 1 : 0);
+        return res;
+    }
+
+    std::string stream;
+    stream.reserve(1024);
+    std::vector<uint8_t> resp;
+    int empty_rounds = 0;
+
+    for (int round = 0; round < 100; ++round) {
+        size_t n = dev.read(resp, 55);
+        if (n > 0) {
+            empty_rounds = 0;
+            if (verbose && round < 6) {
+                dump_rawm_hex_line(channel0 ? "[RAWM/ch0 RX]" : "[RAWM/rx RX]", resp);
+            }
+            extract_rawm_event_bytes(resp, stream, res);
+            if (try_parse_rawm_json(stream, res, verbose) || res.ok) {
+                break;
+            }
+        } else {
+            ++empty_rounds;
+            if (empty_rounds >= 5 && stream.empty()) break;
+        }
+        dev.write(ping, 120);
+    }
+
+    if (verbose && !res.ok && !stream.empty()) {
+        std::printf("[RAWM] Accumulated %zu raw stream bytes (no battery key found yet)\n", stream.size());
+    }
+    return res;
+}
+
+// ---------------------------------------------------------------------------
+// 13. RAWM / SADES 2.4G 无线鼠标（Nordic ESB JSON 分片协议，按需写入 devices.conf 后激活）
+// ---------------------------------------------------------------------------
+ProtocolQueryResult run_rawm_esb(const HidDeviceInfo& info, bool verbose) {
+    ProtocolQueryResult res;
+    HidDevice dev;
+    if (!dev.open(info.path, true)) {
+        if (verbose) std::printf("[RAWM] Failed to open HID handle (err=%lu)\n", GetLastError());
+        return res;
+    }
+    // 先查 Channel 0（无线接收器背后的鼠标本体），未收到再回退直连查询
+    res = query_rawm_channel(dev, true, verbose);
+    if (!res.ok) {
+        res = query_rawm_channel(dev, false, verbose);
+    }
+    if (!res.percent.has_value()) {
+        res.ok = false;
+    }
+    return res;
+}
+
+} // namespace
+
+ProtocolQueryResult query_protocol_rule(const DeviceProtocolRule& rule,
+                                        const HidDeviceInfo& info,
+                                        bool verbose,
+                                        bool require_compx_checksum) {
+    if (rule.engine == "rawm" || rule.engine == "builtin_rawm") return run_rawm_esb(info, verbose);
+    if (rule.engine == "hid_std_batt")        return run_hid_std_batt(info, verbose);
+    if (rule.engine == "hidpp20")             return run_hidpp20(info, verbose);
+    if (rule.engine == "razer")               return run_razer_90(info, verbose);
+    if (rule.engine == "gamesir_24g")         return run_gamesir_24g(info, verbose);
+    if (rule.engine == "betop_24g")           return run_betop_24g(info, verbose);
+    if (rule.engine == "sony_pad")            return run_sony_pad(info, verbose);
+    if (rule.engine == "mchose_v3")           return run_mchose_v3(info, verbose);
+    if (rule.engine == "mchose_legacy")       return run_mchose_legacy(info, verbose);
+    if (rule.engine == "asus_rog")            return run_asus_rog(rule, info, verbose);
+    if (rule.engine == "steelseries_mouse")   return run_steelseries_mouse(info, verbose);
+    if (rule.engine == "steelseries_headset") return run_steelseries_headset(info, verbose);
+    if (rule.engine == "hyperx_headset")      return run_hyperx_headset(info, verbose);
+    if (rule.engine == "corsair_headset")     return run_corsair_headset(info, verbose);
+    if (rule.engine == "switch_pro")          return run_switch_pro(info, verbose);
+    return run_hid_query_or_feature(rule, info, verbose, require_compx_checksum);
+}
+
+#ifdef BL_BUILD_SETUP
+bool has_standard_hid_battery_cap(const std::wstring& path) {
+    HANDLE h = CreateFileW(path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    PHIDP_PREPARSED_DATA preparsed = nullptr;
+    bool ok = false;
+    if (HidD_GetPreparsedData(h, &preparsed) && preparsed) {
+        StdBattCapTarget target{};
+        ok = find_std_batt_target(preparsed, target);
+        HidD_FreePreparsedData(preparsed);
+    }
+    CloseHandle(h);
+    return ok;
+}
+
+HidReportFingerprint inspect_hid_report_fingerprint(const std::wstring& path) {
+    HidReportFingerprint fp;
+    HANDLE h = CreateFileW(path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return fp;
+
+    PHIDP_PREPARSED_DATA preparsed = nullptr;
+    if (HidD_GetPreparsedData(h, &preparsed) && preparsed) {
+        HIDP_CAPS caps{};
+        if (HidP_GetCaps(preparsed, &caps) == HIDP_STATUS_SUCCESS) {
+            fp.valid = true;
+            StdBattCapTarget target{};
+            fp.has_std_battery = find_std_batt_target(preparsed, target);
+
+            auto collect_ids = [&](HIDP_REPORT_TYPE rtype, USHORT vcnt, USHORT bcnt, std::vector<uint8_t>& dst) {
+                auto add_unique = [&](uint8_t id) {
+                    if (std::find(dst.begin(), dst.end(), id) == dst.end()) dst.push_back(id);
+                };
+                if (vcnt > 0) {
+                    std::vector<HIDP_VALUE_CAPS> vcaps(vcnt);
+                    USHORT n = vcnt;
+                    if (HidP_GetValueCaps(rtype, vcaps.data(), &n, preparsed) == HIDP_STATUS_SUCCESS) {
+                        for (USHORT i = 0; i < n; ++i) add_unique(vcaps[i].ReportID);
+                    }
+                }
+                if (bcnt > 0) {
+                    std::vector<HIDP_BUTTON_CAPS> bcaps(bcnt);
+                    USHORT n = bcnt;
+                    if (HidP_GetButtonCaps(rtype, bcaps.data(), &n, preparsed) == HIDP_STATUS_SUCCESS) {
+                        for (USHORT i = 0; i < n; ++i) add_unique(bcaps[i].ReportID);
+                    }
+                }
+                std::sort(dst.begin(), dst.end());
+            };
+
+            collect_ids(HidP_Input, caps.NumberInputValueCaps, caps.NumberInputButtonCaps, fp.input_report_ids);
+            collect_ids(HidP_Output, caps.NumberOutputValueCaps, caps.NumberOutputButtonCaps, fp.output_report_ids);
+            collect_ids(HidP_Feature, caps.NumberFeatureValueCaps, caps.NumberFeatureButtonCaps, fp.feature_report_ids);
+        }
+        HidD_FreePreparsedData(preparsed);
+    }
+    CloseHandle(h);
+    return fp;
+}
+
+std::vector<uint8_t> passive_read_hid_sample(const std::wstring& path, uint32_t timeout_ms) {
+    std::vector<uint8_t> sample;
+    HidDevice dev;
+    if (!dev.open(path, /*read_write=*/false)) return sample;
+    std::vector<uint8_t> buf;
+    size_t n = dev.read(buf, timeout_ms);
+    if (n > 0) {
+        size_t take = std::min<size_t>(n, 16);
+        sample.assign(buf.begin(), buf.begin() + static_cast<std::ptrdiff_t>(take));
+    }
+    return sample;
+}
+
+AutoProbeMatch auto_probe_unlisted_hid(const HidDeviceInfo& info, bool verbose, bool deep_probe) {
+    AutoProbeMatch out;
+
+    auto make_base_rule = [&](const char* engine, DeviceKind default_kind) {
+        DeviceProtocolRule r;
+        char id_buf[48]{};
+        std::snprintf(id_buf, sizeof(id_buf), "auto_probe:%04x:%04x", info.vid, info.pid);
+        r.id = id_buf;
+        r.name = info.product.empty() ? "Wireless 2.4G Device" : wide_to_utf8(info.product);
+        r.kind = infer_device_kind(info, default_kind);
+        r.vid = info.vid;
+        r.pid = info.pid;
+        r.usage_page = info.usage_page;
+        r.usage = info.usage;
+        r.engine = engine;
+        return r;
+    };
+
+    auto accept_live = [&](const DeviceProtocolRule& rule, const ProtocolQueryResult& qr,
+                           const char* reason, bool strong) -> bool {
+        if (!qr.ok) return false;
+        if (!qr.charging && (!qr.percent.has_value() || *qr.percent == 0 || *qr.percent > 100)) {
+            return false;
+        }
+        out.matched = true;
+        out.strong_verified = strong;
+        out.synthesized_rule = rule;
+        out.live_result = qr;
+        out.match_reason = reason;
+        return true;
+    };
+
+    // 第 1 层（零写入只读）：标准 USB-IF HID Battery Strength 用量
+    if (has_standard_hid_battery_cap(info.path)) {
+        auto rule = make_base_rule("hid_std_batt", DeviceKind::Generic);
+        auto qr = run_hid_std_batt(info, verbose);
+        if (accept_live(rule, qr, "Standard HID Battery", true)) return out;
+    }
+
+    // 第 2 层仅针对厂商自定义通道（0xFF00+ 或反写 0x00FF），绝不向标准键盘/鼠标输入口写入查询报文
+    if (!is_vendor_up_any_endian(info.usage_page)) {
+        return out;
+    }
+
+    const uint16_t in_len = info.input_report_len;
+    const uint16_t out_len = info.output_report_len;
+    const uint16_t feat_len = info.feature_report_len;
+
+    // --- 2A. 默认强校验白名单（均具备严格校验和 / CRC / 两步特性握手，极低误判） ---
+
+    // 2.1 CompX 方案（08 04 + 严格 17B 校验和 sum&0xFF==0x55）
+    if (in_len >= 17 && out_len >= 17) {
+        auto rule = make_base_rule("hid_query", DeviceKind::Mouse);
+        rule.tx_bytes = {0x08, 0x04};
+        rule.match_offset = 1;
+        rule.match_value = 0x04;
+        rule.bat_offset = 6;
+        rule.bat_max = 100;
+        rule.chg_offset = 7;
+        rule.chg_mask = 0x01;
+        auto qr = run_hid_query_or_feature(rule, info, verbose, /*require_compx_checksum=*/true);
+        if (accept_live(rule, qr, "CompX CRC-0x55", true)) return out;
+    }
+
+    // 2.2 罗技 HID++ 2.0 协议（两步特性索引握手，零误判）
+    if ((in_len == 7 && out_len == 7) || (in_len >= 20 && out_len >= 20)) {
+        auto rule = make_base_rule("hidpp20", DeviceKind::Mouse);
+        auto qr = run_hidpp20(info, verbose);
+        if (accept_live(rule, qr, "HID++ 2.0", true)) return out;
+    }
+
+    // 2.3 迈从 MCHOSE V3（64B + 0x4D 0x01 + XOR 校验）
+    if (in_len == 64 && out_len == 64) {
+        auto rule = make_base_rule("mchose_v3", DeviceKind::Mouse);
+        auto qr = run_mchose_v3(info, verbose);
+        if (accept_live(rule, qr, "MCHOSE V3 XOR", true)) return out;
+    }
+
+    // 2.4 雷蛇 90B Feature Report（XOR CRC + 0x02/0x07/0x80 回显）
+    if (feat_len >= 90) {
+        auto rule = make_base_rule("razer", DeviceKind::Mouse);
+        auto qr = run_razer_90(info, verbose);
+        if (accept_live(rule, qr, "Razer 90B CRC", true)) return out;
+    }
+
+    // --- 2B. 深度试探模式（仅显式传入 --deep-probe 时开启，含无 CRC 的弱回显跨 VID 协议族） ---
+    if (!deep_probe) {
+        return out;
+    }
+
+    // 2.5 迈从 / BY 旧版 20B（0x13 0x4A 双字节回显）
+    if ((in_len == 20 && out_len == 20) || feat_len == 20) {
+        auto rule = make_base_rule("mchose_legacy", DeviceKind::Mouse);
+        auto qr = run_mchose_legacy(info, verbose);
+        if (accept_live(rule, qr, "MCHOSE Legacy 4A [deep]", false)) return out;
+    }
+
+    // 2.6 华硕 ROG（64B+，12 01 / 12 07 双字节回显）
+    if (in_len >= 64 && out_len >= 64) {
+        auto rule = make_base_rule("asus_rog", DeviceKind::Keyboard);
+        auto qr = run_asus_rog(rule, info, verbose);
+        if (accept_live(rule, qr, "ASUS ROG 12-01/07 [deep]", false)) return out;
+    }
+
+    // 2.7 盖世小鸡 2.4G（64B+，0F F2 -> 38B+ Report ID 0x12）
+    if (in_len >= 64 && out_len >= 64) {
+        auto rule = make_base_rule("gamesir_24g", DeviceKind::Gamepad);
+        auto qr = run_gamesir_24g(info, verbose);
+        if (accept_live(rule, qr, "GameSir 2.4G [deep]", false)) return out;
+    }
+
+    // 2.8 北通 2.4G（32B+，UP=00FF/FF00，02 15 回显）
+    if (in_len >= 32 && out_len >= 32 && (info.usage_page == 0x00FF || info.usage_page == 0xFF00)) {
+        auto rule = make_base_rule("betop_24g", DeviceKind::Gamepad);
+        auto qr = run_betop_24g(info, verbose);
+        if (accept_live(rule, qr, "BETOP 02-15 [deep]", false)) return out;
+    }
+
+    // 2.9 极度未知 HyperX 无线耳机（32B+，21 BB 0B / 0C 02 多字节回显）
+    if (in_len >= 32 && out_len >= 32) {
+        auto rule = make_base_rule("hyperx_headset", DeviceKind::Headset);
+        auto qr = run_hyperx_headset(info, verbose);
+        if (accept_live(rule, qr, "HyperX Wireless [deep]", false)) return out;
+    }
+
+    return out;
+}
+#endif
+
+} // namespace bl

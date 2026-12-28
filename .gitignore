@@ -1,0 +1,21 @@
+# Build & release outputs
+build/
+release/
+*.exe
+*.o
+*.obj
+*.pdb
+*.map
+*.zip
+
+# Machine-specific generated config & reports
+devices.conf
+unknown_devices_report.txt
+
+# Editor / OS junk
+.vscode/
+.vs/
+.idea/
+*.user
+Thumbs.db
+Desktop.ini

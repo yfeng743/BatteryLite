@@ -1,0 +1,37 @@
+name: Bug Report / 问题反馈
+description: Report a bug, crash, or UI issue in BatteryLite
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: edition
+    attributes:
+      label: Edition / 使用版本
+      options:
+        - BatteryLite (Standard)
+        - BatteryLite-BLE (BLE Side-Channel)
+        - BatteryLite-Setup / BatteryLite-Setup-BLE
+    validations:
+      required: true
+  - type: input
+    id: os_version
+    attributes:
+      label: Windows Version & DPI / 系统版本与缩放比例
+      placeholder: e.g. Windows 11 23H2, 2560x1440 @ 125%
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What Happened? / 问题描述与复现步骤
+      placeholder: Describe the issue and steps to reproduce it...
+    validations:
+      required: true
+  - type: textarea
+    id: probe_output
+    attributes:
+      label: Output of `--probe` (Optional) / 命令行探测输出（可选）
+      description: Run `BatteryLite.exe --probe` if this is a battery reading issue.
+      render: text
+    validations:
+      required: false

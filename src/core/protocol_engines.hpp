@@ -1,0 +1,80 @@
+#pragma once
+
+#include "core/config.hpp"
+#include "core/hid_transport.hpp"
+
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace bl {
+
+struct ProtocolQueryResult {
+    bool ok = false;                 // 收到合法响应（设备在线）
+    std::optional<uint8_t> percent;  // 0..100；若设备仅报告充电无百分比则为 nullopt
+    bool charging = false;
+    std::string device_name;         // 可选：设备固件实时回报的真实型号名（如 RAWM JSON dn 字段）
+};
+
+#ifdef BL_BUILD_SETUP
+struct AutoProbeMatch {
+    bool matched = false;
+    bool strong_verified = false;    // true=零写入/带强校验和或两步握手；false=仅深度试探弱回显
+    DeviceProtocolRule synthesized_rule;
+    ProtocolQueryResult live_result;
+    std::string match_reason;
+};
+
+// 零写入 HID 报告描述符只读指纹（用于 Setup 开发者协议反馈卡片）
+struct HidReportFingerprint {
+    bool valid = false;
+    bool has_std_battery = false;
+    std::vector<uint8_t> input_report_ids;
+    std::vector<uint8_t> output_report_ids;
+    std::vector<uint8_t> feature_report_ids;
+};
+#endif
+
+// 统一多协议族查询引擎（供 ConfigHidProvider 与 BatteryLite-Setup 共享）：
+// 支持：
+// - rawm                : RAWM / SADES 2.4G 无线鼠标（Nordic ESB JSON 分片协议，兼容旧名 builtin_rawm）
+// - hid_std_batt        : 标准 USB-IF HID 电池用量（UsagePage 0x06/0x20 或 0x85/0x66，纯只读）
+// - hid_query           : 通用 Output->Input 查询（ATK/VXE/VGN CompX、主流 2.4G 耳机等）
+// - hid_feature         : 通用 SetFeature->GetFeature 查询
+// - hidpp20             : 罗技 HID++ 2.0 (Lightspeed / Bolt / Unifying 鼠标/键盘/耳机)
+// - razer               : 雷蛇 90 字节无线协议（带 XOR 校验，自动尝试 0x1F / 0x3F 事务号）
+// - gamesir_24g         : 盖世小鸡 2.4G 接收器私有报告（如 Cyclone 2 VID 3537）
+// - sony_pad            : PlayStation DualSense / DualShock 4（含切换至 DS4 模式的第三方 2.4G 手柄）
+// - mchose_v3           : 迈从 MCHOSE V3 系列无线鼠标（VID 3837, FF01:0001, 64B Report ID 0x4D）
+// - mchose_legacy       : 迈从/BY 旧版 20B 协议（Command 0x4A）
+// - asus_rog            : 华硕 ROG 无线键盘/鼠标（VID 0B05, FF00:0001, 如 ROG FALCHION 193E）
+// - steelseries_mouse   : 赛睿无线鼠标（VID 1038, Aerox / Rival / Prime, 0xD2 / 0x92）
+// - steelseries_headset : 赛睿无线耳机（VID 1038, Arctis / Nova 系列）
+// - hyperx_headset      : 极度未知无线耳机（VID 0951/03F0, Cloud Alpha / II / III / Flight）
+// - corsair_headset     : 海盗船无线耳机（VID 1B1C, VOID / HS70 / HS80 / Virtuoso）
+// - switch_pro          : Nintendo Switch Pro 及切至 Switch 模式的第三方 2.4G 手柄（057E:2009）
+// - betop_24g           : 北通 BETOP 无线手柄 2.4G 协议（VID 20BC）
+ProtocolQueryResult query_protocol_rule(const DeviceProtocolRule& rule,
+                                        const HidDeviceInfo& info,
+                                        bool verbose = false,
+                                        bool require_compx_checksum = false);
+
+#ifdef BL_BUILD_SETUP
+// 纯只读元数据检查（零写操作）：判断 HID 报告描述符是否声明了标准 HID 电池用量
+bool has_standard_hid_battery_cap(const std::wstring& path);
+
+// 纯只读元数据提取（零写操作）：解析该 HID 接口声明的全部 Input/Output/Feature Report ID
+HidReportFingerprint inspect_hid_report_fingerprint(const std::wstring& path);
+
+// 纯只读被动监听（零写操作）：短暂等待设备主动推送的一帧 Input 报告样本（最多返回前 16 字节）
+std::vector<uint8_t> passive_read_hid_sample(const std::wstring& path, uint32_t timeout_ms = 200);
+
+// 仅供 BatteryLite-Setup 使用的未收录 2.4G HID 安全自动探测：
+// - 默认 (deep_probe=false)：仅跑零写入标准 HID 电池 + 强校验白名单（CompX CRC-0x55 / HID++ 2.0 / MCHOSE V3 XOR / Razer 90B CRC）
+// - 深度模式 (deep_probe=true)：额外试探弱回显跨 VID 协议族（须配合 --deep-probe 与人工电量核对）
+AutoProbeMatch auto_probe_unlisted_hid(const HidDeviceInfo& info,
+                                       bool verbose = false,
+                                       bool deep_probe = false);
+#endif
+
+} // namespace bl

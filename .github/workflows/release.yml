@@ -1,0 +1,80 @@
+name: Build & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-win64:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 MinGW-w64 UCRT64 toolchain
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: mingw-w64-ucrt-x86_64-gcc
+
+      - name: Build all 4 standalone EXEs
+        run: |
+          g++ --version
+          cmd.exe //c build.bat
+
+      - name: Package release ZIPs & SHA256SUMS
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { 'dev' }
+          New-Item -ItemType Directory -Force -Path release/std/catalog, release/ble/catalog | Out-Null
+
+          Copy-Item build/BatteryLite.exe, build/BatteryLite-Setup.exe, README.md, LICENSE release/std/
+          Copy-Item catalog/protocols.conf release/std/catalog/
+          Compress-Archive -Path release/std/* -DestinationPath "release/BatteryLite-$tag-win64.zip" -Force
+
+          Copy-Item build/BatteryLite-BLE.exe, build/BatteryLite-Setup-BLE.exe, README.md, LICENSE release/ble/
+          Copy-Item catalog/protocols.conf release/ble/catalog/
+          Compress-Archive -Path release/ble/* -DestinationPath "release/BatteryLite-BLE-$tag-win64.zip" -Force
+
+          $files = @(
+            "release/BatteryLite-$tag-win64.zip",
+            "release/BatteryLite-BLE-$tag-win64.zip",
+            "build/BatteryLite.exe",
+            "build/BatteryLite-Setup.exe",
+            "build/BatteryLite-BLE.exe",
+            "build/BatteryLite-Setup-BLE.exe"
+          )
+          $lines = foreach ($f in $files) {
+            $h = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
+            "$h  $(Split-Path $f -Leaf)"
+          }
+          $lines | Set-Content -Path release/SHA256SUMS.txt -Encoding ASCII
+          Get-Content release/SHA256SUMS.txt
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: BatteryLite-win64
+          path: |
+            release/*.zip
+            release/SHA256SUMS.txt
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release/*.zip
+            release/SHA256SUMS.txt
