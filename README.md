@@ -39,10 +39,10 @@ Windows 10 / 11 轻量无线外设电量托盘工具，用 C++20 + 原生 Win32 
 
 ### Setup 设备检测与配置向导
 
-`BatteryLite-Setup` 内置 **220 条**高可信外设规则（同时支持外置 `catalog/protocols.conf` 扩充，点击右上角 **「↓ 规则库」** 可手动拉取仓库最新规则热更新；更新过程仅从 `System32` 加载 `winhttp.dll`、锁死 HTTPS TLS 1.2+ 与禁重定向，并经过严格引擎白名单与 HID 规则沙箱校验，主程序保持彻底离线）：
+`BatteryLite-Setup` 内置 **224 条**高可信外设规则（同时支持外置 `catalog/protocols.conf` 扩充，点击右上角 **「↓ 规则库」** 可手动拉取仓库最新规则热更新；更新过程仅从 `System32` 加载 `winhttp.dll`、锁死 HTTPS TLS 1.2+ 与禁重定向，并经过严格引擎白名单与 HID 规则沙箱校验，主程序保持彻底离线）：
 - 检测到的蓝牙和原生 XInput 设备直接显示，2.4G HID 与 BLE 侧信道设备按需写入本机 `devices.conf` 并通知主程序热重载。
 - 遇到规则库里未收录的 2.4G 设备，默认先用零写入标准 HID 电池页和强校验公版方案（CompX CRC-0x55、HID++ 2.0、MCHOSE V3 XOR、Razer 90B CRC、BY Tech Feature-03 双变体、北盈 8K / 13-4A CRC、C-Media 55-65、EVision FF1C、永嘉微 YJX-CHIP AA-30）做安全试探，命中后会给出实测电量由你核对确认后再写入；也可打开「深度试探」扩大范围。
-- 仍然无法识别的设备会在底部生成脱敏诊断报告（含程序版本、系统 Build、规则库统计、已命中设备状态与只读 HID Report ID 指纹，不含用户名、路径或序列号），点击「一键复制反馈报告」即可直接贴到 Issue 请求适配。
+- 仍然无法识别的设备会在底部生成脱敏诊断报告（含程序版本、系统 Build、本机蓝牙开关状态、规则库统计、已命中设备状态与只读 HID Report ID 指纹，不含用户名、路径或序列号），点击「一键复制反馈报告」即可直接贴到 Issue 请求适配。
 
 ![Setup 设备检测向导](docs/images/setup-wizard.png)
 
@@ -66,7 +66,7 @@ Windows 10 / 11 轻量无线外设电量托盘工具，用 C++20 + 原生 Win32 
   - **通用蓝牙**：Windows 经典蓝牙 HFP 与 BLE GATT（蓝牙耳机、鼠标、键盘、手柄等）。
   - **原生无线 XInput**：动态加载系统 `xinput1_4.dll`，支持 Xbox 无线手柄及原生上报电量的 XInput 手柄。
 
-- **按需启用 2.4G HID（由 Setup 检测到后写入 `devices.conf` 生效，共 23 套引擎 / 220 条内置规则）**：
+- **按需启用 2.4G HID（由 Setup 检测到后写入 `devices.conf` 生效，共 23 套引擎 / 224 条内置规则）**：
 
 | 品牌 / 类型 | 引擎名 | 覆盖范围示例 |
 | :--- | :--- | :--- |
@@ -83,9 +83,9 @@ Windows 10 / 11 轻量无线外设电量托盘工具，用 C++20 + 原生 Win32 
 | **MCHOSE 迈从 / YJX-CHIP** | `mchose_v3` / `bytech_mouse` / `mchose_legacy` / `hid_query` / `hid_feature` | A7/A5/K7/R7 V3、G7（`A8A5:2255`）/ G3 / A7e / 钛度 TSG809、G7 Max、A7X/AX5 V2 反码鼠标、G75/G87/K87/G98 键盘、X9 / V9 / R9 耳机 |
 | **IPI / 前行者 / 瓦尔基里 / 北盈 / 容源 / SONiX** | `bytech_mouse` / `bytech_8k` / `mchose_legacy` / `hid_feature` / `hid_query` | IPI 浮光/PIAO（`372E:1014`）、前行者 S9 Pro、瓦尔基里 VK M1–M5、狼蛛 HERO 68 / F87 / F99 Pro、容源键鼠、SONiX 方案键盘（RK / 狼蛛 / 黑爵 / WOB / PMO / WEIKAV）、灵豹 K98 |
 | **RAWM / SADES** | `rawm` | RAWM / 赛德斯 2.4G 无线鼠标（Nordic ESB） |
-| **Rapoo 雷柏** | `rapoo_24g` | VT9 / VT7 / VT3 / VT0 / MT760 鼠标、V700DIY 无线键盘 |
+| **Rapoo 雷柏** | `rapoo_24g` | VT9 / VT7 / VT3 / VT3s Max / VT0 / MT760 / MT560 鼠标、V700DIY 无线键盘 |
 | **拯救者 / 黑爵 / 达摩鲨 / 达尔优 / 漫步者 / 水月雨等** | `hid_query` / `hid_feature` | 联想拯救者 M6X / Pro / 8K、黑爵 AHUB / AJ200 / AJ179 V2、达摩鲨 M3、达尔优、Akko / Rainy75、HECATE G3M PRO / G2 MAX 耳机、水月雨 GM01 Pro、西伯利亚 T7、FIFINE HT6、Lofree |
-| **飞智 / 盖世小鸡 / 北通 / LeadJoy** | `hid_query` / `gamesir_24g` / `betop_24g` / `leadjoy_zhiwan` | 飞智 Vader 4 Pro / APEX 5 / 黑武士 5 Pro / 新架构、盖世小鸡 Cyclone 2 / Super Nova、北通 2.4G、LeadJoy 天剑 Pro / Xeno Pro（`4131:830A`） |
+| **飞智 / 盖世小鸡 / 北通 / LeadJoy** | `hid_query` / `gamesir_24g` / `betop_24g` / `leadjoy_zhiwan` | 飞智 Vader 3/4 / Apex 4 (DInput)、APEX 5 / 黑武士 5 Pro / 冰原狼 4、盖世小鸡 Cyclone 2 / Super Nova、北通 2.4G、LeadJoy 天剑 Pro（`4131:3519` / `830A`） |
 | **标准 USB-IF HID** | `hid_std_batt` | 按标准 HID Battery Page 上报电量的 2.4G 外设 |
 
 - **按需启用 BLE 侧信道（仅 BLE 增强版，共 3 套引擎）**：

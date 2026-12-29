@@ -1,5 +1,17 @@
 # Changelog
 
+## [v1.1.1] - 2026-12-29
+
+- **修复雷柏 Rapoo 2.4G（VT3s Max / VT3 Max / VT3s Pro V2 / VT7 / VT9 / MT560 等）无法识别与漏检问题**：
+  - 修复 `BatteryLite-Setup` 此前对 `rapoo_24g` 强制实时校验导致雷柏无线鼠标在未及时推帧时被误判为有线设备并隐藏（既未写入 `devices.conf` 也不在反馈区显示）的 Bug。
+  - 升级 `run_rapoo_24g` 引擎：监听同 `VID:PID` 下的全部 `FF00:0002` 状态通道（兼容双 `FF00:0002` 接收器），将接收窗口由 `220 ms` 扩展至 `2.8 s` 并中途自动补发一次 `06 A5 A3` 轻量唤醒，显著提升慢推送雷柏二代 VT 鼠标的读电成功率（依然严禁触碰 Feature `0x2B`）。
+  - 补充雷柏 `24AE:187B`（MT560 / MT 系列 `FF00:000E` 只听通道）规则。
+- **新增 / 完善手柄协议支持（规则库 220 条 → 224 条）**：
+  - **LeadJoy 天剑 Pro**：新增实测开机态 PID **`4131:3519`**（与 `4131:830A` 均走 `leadjoy_zhiwan` 只读 MessagePack 引擎，继续严格隔离待机态 `4131:8008`）。
+  - **飞智 Flydigi**：新增 **冰原狼 4（`37D7:2414` / `37D7:2601`）** 2.4G 协议规则，并完善 `04B4` / `04B5` 规则标注（覆盖黑武士 3 / 黑武士 4 Pro / 八爪鱼 4 的 DInput 模式 `04B4:2412`）。
+- **反馈报告新增本机蓝牙开关诊断**：
+  - `BatteryLite-Setup` 反馈报告头部新增 `Bluetooth: on (radio active, N paired/cached)` / `off/disabled (adapter present)` / `no adapter detected` 状态行；BLE 增强版遇到纯 XInput 手柄且蓝牙关闭时会额外给出 `[Note]` 提示打开 Windows 蓝牙后再重扫。
+
 ## [v1.1.0] - 2026-12-29
 
 - **增强声明式通用 HID 引擎（`hid_query` / `hid_feature`）**：

@@ -8,7 +8,7 @@
 
 namespace bl {
 
-inline constexpr const char* kAppVersion = "1.1.0";
+inline constexpr const char* kAppVersion = "1.1.1";
 
 // 单条声明式 2.4G HID 协议规则（用于 catalog/protocols.conf 与本机精简 devices.conf）
 struct DeviceProtocolRule {

@@ -2265,13 +2265,11 @@ ProtocolQueryResult run_sony_inzone(const HidDeviceInfo& info, bool verbose) {
 }
 
 // ---------------------------------------------------------------------------
-// 19. 雷柏 Rapoo 2.4G 鼠标与键盘（VT9/VT7/VT3/VT0/MT760/V700DIY，VID 24AE）
-//     仅监听状态通道 UP=0xFF00 U=0x0002（Report 0x07 / 0xBB B0 / 0xBD），严禁触碰 Feature 0x2B
+// 19. 雷柏 Rapoo 2.4G 鼠标与键盘（VT9/VT7/VT3/VT3s/VT0/MT760/V700DIY，VID 24AE）
+//     仅监听状态通道 UP=0xFF00 U=0x0002（及 187B 的 U=0x000E），严禁触碰 Feature 0x2B
 // ---------------------------------------------------------------------------
 ProtocolQueryResult run_rapoo_24g(const HidDeviceInfo& info, bool verbose) {
     ProtocolQueryResult res;
-    HidDevice dev;
-    if (!dev.open(info.path, false)) return res;
 
     auto parse_rapoo = [&](const std::vector<uint8_t>& f) -> bool {
         if (f.size() >= 7 && f[0] == 0xBB && f[1] == 0xB0) {
@@ -2295,40 +2293,78 @@ ProtocolQueryResult run_rapoo_24g(const HidDeviceInfo& info, bool verbose) {
         if (f.size() >= 9 && f[0] == 0x07) {
             if ((f[1] & 0xF0u) > 0x20u || (f[1] & 0x0Fu) > 2u) return false;
             if (f.size() == 19 && (f[1] & 0x0Fu) == 0 && (f[18] & 0x80u) == 0) return false;
-            if (f[8] >= 2 && f[8] <= 100) {
+            const bool chg = ((f[7] & 0x02u) != 0);
+            if ((f[8] >= 2 && f[8] <= 100) || (f[8] == 1 && chg)) {
                 res.ok = true;
                 res.percent = f[8];
-                res.charging = ((f[7] & 0x02u) != 0);
+                res.charging = chg;
                 return true;
             }
         }
         return false;
     };
 
+    // 枚举同 VID:PID 下的全部状态通道（部分雷柏接收器暴露 2 个 FF00:0002，鼠标可能只在其中一个推送）
+    auto siblings = HidDevice::enumerate(info.vid, info.pid);
+    std::vector<HidDevice> listeners;
+    std::wstring ctrl_path;
+
+    auto try_add_listener = [&](const std::wstring& path) {
+        HidDevice d;
+        if (d.open(path, false)) {
+            listeners.push_back(std::move(d));
+        }
+    };
+    try_add_listener(info.path);
+    for (const auto& s : siblings) {
+        if (s.usage_page == 0xFF00 && s.usage == 0x000E && ctrl_path.empty()) {
+            ctrl_path = s.path;
+        }
+        if (s.path != info.path && s.usage_page == info.usage_page && s.usage == info.usage) {
+            try_add_listener(s.path);
+        }
+    }
+    if (listeners.empty()) return res;
+
     // 非只听型号在控制通道 FF00:000E 发送轻量触发帧 06 A5 A3 促使鼠标立即推送一帧 Report 0x07
     const bool listen_only = (info.pid == 0x186A || info.pid == 0x1205 || info.pid == 0x1905 ||
                               info.pid == 0x1906 || info.pid == 0x187B || info.pid == 0x1870);
-    if (!listen_only) {
-        auto siblings = HidDevice::enumerate(info.vid, info.pid);
-        for (const auto& s : siblings) {
-            if (s.usage_page == 0xFF00 && s.usage == 0x000E) {
-                HidDevice ctrl;
-                if (ctrl.open(s.path, true)) {
-                    std::array<uint8_t, 33> unlock{};
-                    unlock[0] = 0x06; unlock[1] = 0xA5; unlock[2] = 0xA3;
-                    ctrl.write(unlock, 120);
-                }
-                break;
-            }
+    auto send_unlock = [&]() {
+        if (listen_only || ctrl_path.empty()) return;
+        HidDevice ctrl;
+        if (ctrl.open(ctrl_path, true)) {
+            std::array<uint8_t, 33> unlock{};
+            unlock[0] = 0x06;
+            unlock[1] = 0xA5;
+            unlock[2] = 0xA3;
+            ctrl.write(unlock, 120);
         }
-    }
+    };
+
+    // 雷柏 VT3 Max / VT3s Max 等二代接收器在静止时推送周期可达数秒，拉长监听窗口至 ~2.8 秒并在中途重触发一次
+    const DWORD start_tick = GetTickCount();
+    const DWORD deadline = start_tick + 2800;
+    DWORD next_poke = start_tick;
+    const DWORD per_read_ms = (listeners.size() > 1) ? 160u : 280u;
 
     std::vector<uint8_t> f;
-    for (int t = 0; t < 4; ++t) {
-        if (dev.read(f, 220) == 0) break;
-        if (parse_rapoo(f)) {
-            if (verbose) std::printf("[Rapoo] %04X:%04X -> %u%% chg=%d\n", info.vid, info.pid, *res.percent, res.charging ? 1 : 0);
-            return res;
+    while (GetTickCount() < deadline) {
+        DWORD now = GetTickCount();
+        if (now >= next_poke) {
+            send_unlock();
+            next_poke = now + 1100;
+        }
+        for (auto& d : listeners) {
+            DWORD rem = (GetTickCount() < deadline) ? (deadline - GetTickCount()) : 0;
+            if (rem == 0) break;
+            if (d.read(f, std::min<DWORD>(per_read_ms, rem)) == 0) continue;
+            if (parse_rapoo(f)) {
+                if (verbose) {
+                    std::printf("[Rapoo] %04X:%04X -> %u%% chg=%d\n",
+                                info.vid, info.pid, *res.percent, res.charging ? 1 : 0);
+                }
+                return res;
+            }
         }
     }
     return res;

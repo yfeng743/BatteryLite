@@ -8,6 +8,7 @@
 #endif
 
 #include <algorithm>
+#include <bluetoothapis.h>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -68,7 +69,6 @@ bool requires_live_verify(const DeviceProtocolRule& r) {
            r.engine == "hyperx_headset" ||
            r.engine == "corsair_headset" ||
            r.engine == "sony_inzone" ||
-           r.engine == "rapoo_24g" ||
            r.engine == "mchose_legacy" ||
            r.engine == "bytech_mouse" ||
            r.engine == "bytech_8k" ||
@@ -196,20 +196,67 @@ std::string get_windows_os_label() {
     return (sizeof(void*) == 8) ? "Windows x64" : "Windows x86";
 }
 
+struct BtRadioDiag {
+    bool radio_active = false;
+    bool adapter_present = false;
+};
+
+BtRadioDiag probe_bluetooth_radio_diag() {
+    BtRadioDiag d;
+    BLUETOOTH_FIND_RADIO_PARAMS rp{};
+    rp.dwSize = sizeof(rp);
+    HANDLE h_radio = nullptr;
+    HBLUETOOTH_RADIO_FIND rfind = BluetoothFindFirstRadio(&rp, &h_radio);
+    if (rfind) {
+        d.radio_active = true;
+        d.adapter_present = true;
+        if (h_radio) CloseHandle(h_radio);
+        BluetoothFindRadioClose(rfind);
+        return d;
+    }
+
+    static constexpr GUID kGuidDevClassBluetooth = {
+        0xe0cbf06c, 0xcd8b, 0x4647, {0xbb, 0x8a, 0x26, 0x3b, 0x43, 0xf0, 0xf9, 0x74}};
+    HDEVINFO bth = SetupDiGetClassDevsW(&kGuidDevClassBluetooth, nullptr, nullptr, DIGCF_PRESENT);
+    if (bth != INVALID_HANDLE_VALUE) {
+        SP_DEVINFO_DATA dd{};
+        dd.cbSize = sizeof(dd);
+        if (SetupDiEnumDeviceInfo(bth, 0, &dd)) {
+            d.adapter_present = true;
+        }
+        SetupDiDestroyDeviceInfoList(bth);
+    }
+    return d;
+}
+
 std::string build_developer_feedback_report(const std::vector<HidDeviceInfo>& unknown_hid,
                                             const std::vector<XInputControllerEntry>& unresolved_xinput,
                                             const SetupScanResult& scan_res,
                                             bool deep_probe) {
     if (unknown_hid.empty() && unresolved_xinput.empty()) return {};
 
+    size_t bt_count = 0;
+    for (const auto& item : scan_res.supported_items) {
+        if (item.connection == ConnectionType::Bluetooth) ++bt_count;
+    }
+    BtRadioDiag bt_diag = probe_bluetooth_radio_diag();
+
     std::string out;
-    out.reserve(1536);
+    out.reserve(1600);
     char line[256]{};
     out += "----- BEGIN BATTERYLITE DEVICE REPORT -----\n";
     std::snprintf(line, sizeof(line), "App: BatteryLite-Setup v%s (%s)\n",
                   kAppVersion, scan_res.ble_edition ? "BLE" : "Standard");
     out += line;
     out += "OS: " + get_windows_os_label() + "\n";
+    if (bt_diag.radio_active) {
+        std::snprintf(line, sizeof(line), "Bluetooth: on (radio active, %zu paired/cached)\n", bt_count);
+    } else if (bt_diag.adapter_present) {
+        std::snprintf(line, sizeof(line), "Bluetooth: off/disabled (adapter present, %zu cached)\n", bt_count);
+    } else {
+        std::snprintf(line, sizeof(line), "Bluetooth: no adapter detected\n");
+    }
+    out += line;
     std::snprintf(line, sizeof(line), "Catalog: %zu rules (embedded=%zu, external=%zu)\n",
                   scan_res.catalog_rule_count,
                   scan_res.embedded_rule_count,
@@ -265,6 +312,9 @@ std::string build_developer_feedback_report(const std::vector<HidDeviceInfo>& un
     for (const auto& x : unresolved_xinput) {
         out += "[XInput] VID:PID=" + x.vid_pid + " Name=" + x.name
             + " (Pure XInput, no vendor HID channel)\n";
+    }
+    if (scan_res.ble_edition && !unresolved_xinput.empty() && !bt_diag.radio_active) {
+        out += "[Note] Bluetooth radio is OFF/unavailable; BLE side-channel scan skipped (enable Windows Bluetooth and rescan)\n";
     }
 
     if (!unknown_hid.empty()) {

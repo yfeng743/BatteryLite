@@ -2,7 +2,7 @@
 
 namespace bl {
 
-// 内嵌主流外设社区协议库（220 条高可信协议族与精确型号规则，覆盖数百款主流 2.4G 外设）：
+// 内嵌主流外设社区协议库（224 条高可信协议族与精确型号规则，覆盖数百款主流 2.4G 外设）：
 // 拷到新电脑哪怕忘记拷贝 catalog\protocols.conf，BatteryLite-Setup.exe 依然拥有完整协议库；
 // 若存在外置 catalog\protocols.conf（或点击「↓ 规则库」热更新后），会自动与其合并（外置同 ID 规则优先）。
 inline constexpr const char* kEmbeddedCatalogConf = R"CONF(
@@ -2176,7 +2176,7 @@ usage_page=FF00
 usage=0001
 engine=rawm
 
-# -------------------- 14. 雷柏 Rapoo（VT9 / VT7 / VT3 / VT0 / MT760 / V700DIY） --------------------
+# -------------------- 14. 雷柏 Rapoo（VT9 / VT7 / VT3 / VT3s / VT0 / MT760 / V700DIY） --------------------
 [device]
 id=rapoo:24ae:kb_v700diy
 name=Rapoo V700DIY 无线键盘
@@ -2186,6 +2186,16 @@ pid_min=1905
 pid_max=1907
 usage_page=FF00
 usage=0002
+engine=rapoo_24g
+
+[device]
+id=rapoo:24ae:mt560_187b
+name=Rapoo MT560 / MT 系列鼠标
+kind=mouse
+vid=24AE
+pid=187B
+usage_page=FF00
+usage=000E
 engine=rapoo_24g
 
 [device]
@@ -2836,7 +2846,7 @@ chg_value=03
 # -------------------- 17. 飞智 Flydigi / 盖世小鸡 GameSir / 北通 BETOP / LeadJoy 智玩手柄 --------------------
 [device]
 id=flydigi:04b4:vader4
-name=飞智 Flydigi Vader 4 Pro 手柄
+name=飞智 Flydigi Vader 3/4 / Apex 4 (DInput)
 kind=gamepad
 vid=04B4
 pid_min=2410
@@ -2857,7 +2867,7 @@ read_retries=8
 
 [device]
 id=flydigi:04b5:vader4
-name=飞智 Flydigi Vader 4 Pro 手柄
+name=飞智 Flydigi Vader 3/4 / Apex 4 (DInput)
 kind=gamepad
 vid=04B5
 pid_min=2410
@@ -2902,6 +2912,46 @@ name=飞智 Flydigi 黑武士 5 Pro 手柄
 kind=gamepad
 vid=37D7
 pid=2401
+usage_page=FFA0
+usage=0001
+engine=hid_query
+tx_hex=00 5A A5 01 02 00
+match_offset=0
+match_hex=5A A5 01
+bat_offset=11
+bat_mask=0F
+bat_max=5
+chg_offset=11
+chg_mask=F0
+chg_value=10
+read_retries=8
+
+[device]
+id=flydigi:37d7:direwolf4_2414
+name=飞智 Flydigi 冰原狼 4 手柄
+kind=gamepad
+vid=37D7
+pid=2414
+usage_page=FFA0
+usage=0001
+engine=hid_query
+tx_hex=00 5A A5 01 02 00
+match_offset=0
+match_hex=5A A5 01
+bat_offset=11
+bat_mask=0F
+bat_max=5
+chg_offset=11
+chg_mask=F0
+chg_value=10
+read_retries=8
+
+[device]
+id=flydigi:37d7:direwolf4_2601
+name=飞智 Flydigi 冰原狼 4 手柄
+kind=gamepad
+vid=37D7
+pid=2601
 usage_page=FFA0
 usage=0001
 engine=hid_query
@@ -2999,6 +3049,16 @@ kind=gamepad
 vid=20BC
 usage_page=FF00
 engine=betop_24g
+
+[device]
+id=leadjoy:4131:tianjian_pro
+name=LeadJoy 天剑 Pro 手柄
+kind=gamepad
+vid=4131
+pid=3519
+usage_page=FF80
+usage=0001
+engine=leadjoy_zhiwan
 
 [device]
 id=leadjoy:4131:xeno_pro

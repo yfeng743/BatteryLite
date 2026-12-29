@@ -35,7 +35,7 @@ Custom GDI+ menu with inline toggle pills, 3-way tray icon style switcher, and l
 
 ### Setup Wizard
 
-Matches **220** built-in + external (`catalog/protocols.conf`) rules with a manual **↓ Rules** button to hot-update the catalog over HTTPS (System32-locked `winhttp.dll`, TLS 1.2+, redirects disabled, strict engine/HID sandbox validation, zero networking in the tray app), writes only detected devices to `devices.conf`, safely probes unlisted HID devices using strong-fingerprint chip checks, and exports privacy-safe diagnostic reports (app version, Windows build, rule count, matched status, and zero-write HID Report ID fingerprints).
+Matches **224** built-in + external (`catalog/protocols.conf`) rules with a manual **↓ Rules** button to hot-update the catalog over HTTPS (System32-locked `winhttp.dll`, TLS 1.2+, redirects disabled, strict engine/HID sandbox validation, zero networking in the tray app), writes only detected devices to `devices.conf`, safely probes unlisted HID devices using strong-fingerprint chip checks, and exports privacy-safe diagnostic reports (app version, Windows build, Bluetooth radio state, rule count, matched status, and zero-write HID Report ID fingerprints).
 
 ![Setup Wizard](docs/images/setup-wizard.png)
 
@@ -58,7 +58,7 @@ Measured on Windows 10 x64 after opening/closing the card and completing multipl
 - **Always On**:
   - **Bluetooth**: Classic HFP and BLE GATT via Windows APIs.
   - **Native Wireless XInput**: Dynamically loaded `xinput1_4.dll`.
-- **On-Demand 2.4G HID (23 engines / 220 built-in rules, active only when written to `devices.conf`)**:
+- **On-Demand 2.4G HID (23 engines / 224 built-in rules, active only when written to `devices.conf`)**:
   - **Logitech** (`hidpp20`, `hid_query`) — Lightspeed / Bolt / Unifying mice & keyboards; G PRO / PRO X / PRO X 2 / G325 / G522 / PRO X 3 / G733 / G535 / G533 / G935 headsets; Astro A50 / A20 X
   - **Razer** (`razer`, `razer_headset`) — Wireless mice & keyboards (90B); BlackShark V3 / V3 X / V2 HS / V2 Pro, Kraken V4, Barracuda X, Nari headsets
   - **SteelSeries** (`steelseries_headset`, `steelseries_mouse`) — Arctis 7 / 7+ / 9, Arctis Nova 3P / 5 / 7 / Pro Wireless; Aerox / Rival / Prime mice
@@ -72,9 +72,9 @@ Measured on Windows 10 x64 after opening/closing the card and completing multipl
   - **MCHOSE / YJX-CHIP** (`mchose_v3`, `bytech_mouse`, `mchose_legacy`, `hid_query`, `hid_feature`) — A7/A5/K7/R7 V3, G7 (`A8A5:2255`) / G3 / A7e / TAIDU TSG809, G7 Max, inverted-Feature mice, G75/G87/K87/G98 keyboards, X9 / V9 / R9 headsets
   - **IPI / EWEADN / Valkyrie / BY Tech / Rongyuan / AULA / SONiX** (`bytech_mouse`, `bytech_8k`, `mchose_legacy`, `hid_feature`, `hid_query`) — IPI Float/PIAO (`372E:1014`), EWEADN S9 Pro, Valkyrie VK M1–M5, AULA HERO 68 / F87 / F99 Pro, Rongyuan receivers, SONiX 2.4G keyboards (RK / AULA / AJAZZ / WOB / PMO / WEIKAV), Lingbao K98
   - **RAWM / SADES** (`rawm`) — Nordic ESB wireless mice
-  - **Rapoo** (`rapoo_24g`) — VT9 / VT7 / VT3 / VT0 / MT760 mice & V700DIY keyboards
+  - **Rapoo** (`rapoo_24g`) — VT9 / VT7 / VT3 / VT3s Max / VT0 / MT760 / MT560 mice & V700DIY keyboards
   - **Lenovo Legion / AJAZZ / Darmoshark / Dareu / Akko / HECATE / MOONDROP / XIBERIA / FIFINE** (`hid_query`, `hid_feature`) — Legion M6X / Pro / 8K, AJAZZ AHUB / AJ200 / AJ179 V2, Darmoshark M3, Akko / Rainy75, HECATE G3M PRO / G2 MAX, MOONDROP GM01 Pro, XIBERIA T7, FIFINE HT6, Lofree
-  - **Flydigi / GameSir / BETOP / LeadJoy** (`hid_query`, `gamesir_24g`, `betop_24g`, `leadjoy_zhiwan`) — Flydigi Vader 4 Pro / APEX 5 / Vader 5 Pro / New-Gen, GameSir Cyclone 2 / Super Nova, BETOP 2.4G, LeadJoy Xeno Pro (`4131:830A`)
+  - **Flydigi / GameSir / BETOP / LeadJoy** (`hid_query`, `gamesir_24g`, `betop_24g`, `leadjoy_zhiwan`) — Flydigi Vader 3/4 / Apex 4 (DInput), APEX 5 / Vader 5 Pro / Direwolf 4, GameSir Cyclone 2 / Super Nova, BETOP 2.4G, LeadJoy Xeno Pro (`4131:3519` / `830A`)
   - **Standard USB-IF HID** (`hid_std_batt`) — Standard HID Battery Page devices
 - **On-Demand BLE Side-Channel (BLE edition only, 3 engines)**:
   - `ble_krly` (QMacro / EasySMX X5 Pro, X10), `ble_keylinker`, `ble_gatt_batt` (`0x180F`).
