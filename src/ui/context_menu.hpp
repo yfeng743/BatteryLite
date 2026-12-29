@@ -19,6 +19,7 @@ struct ContextMenuState {
     bool hover_preview  = true;
     bool multi_icon     = false;
     bool show_offline   = true;
+    size_t hidden_count = 0;
     bool charge_anim    = true;
     bool autostart      = false;
     TrayIconStyle icon_style = TrayIconStyle::Ring;
@@ -73,6 +74,7 @@ private:
         HoverPreview,
         MultiIcon,
         Offline,
+        RestoreHidden,
         ChargeAnim,
         Startup,
         Reset,
@@ -85,7 +87,7 @@ private:
         RowKind kind = RowKind::Action;
         IconKind icon = IconKind::None;
         UINT cmd = 0;
-        const wchar_t* label = L"";
+        std::wstring label;
         const wchar_t* shortcut = nullptr;
         bool checked = false;
         bool danger = false;

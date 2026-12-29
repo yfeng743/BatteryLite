@@ -90,6 +90,26 @@ std::vector<uint8_t> parse_hex_bytes(const std::string& hex_str) {
     return out;
 }
 
+std::vector<int16_t> parse_hex_pattern(const std::string& hex_str) {
+    std::vector<int16_t> out;
+    const char* p = hex_str.c_str();
+    while (*p) {
+        while (*p && std::isspace(static_cast<unsigned char>(*p))) ++p;
+        if (!*p) break;
+        if (p[0] == '?' || p[0] == '*') {
+            out.push_back(-1);
+            while (*p && !std::isspace(static_cast<unsigned char>(*p))) ++p;
+            continue;
+        }
+        char* end = nullptr;
+        unsigned long v = std::strtoul(p, &end, 16);
+        if (end == p) break;
+        out.push_back(static_cast<int16_t>(v & 0xFF));
+        p = end;
+    }
+    return out;
+}
+
 #ifdef BL_BUILD_SETUP
 std::string format_hex_bytes(const std::vector<uint8_t>& bytes) {
     std::string out;
@@ -98,6 +118,21 @@ std::string format_hex_bytes(const std::vector<uint8_t>& bytes) {
         if (i > 0) out.push_back(' ');
         std::snprintf(buf, sizeof(buf), "%02X", bytes[i]);
         out.append(buf);
+    }
+    return out;
+}
+
+std::string format_hex_pattern(const std::vector<int16_t>& pat) {
+    std::string out;
+    char buf[4]{};
+    for (size_t i = 0; i < pat.size(); ++i) {
+        if (i > 0) out.push_back(' ');
+        if (pat[i] < 0) {
+            out.append("??");
+        } else {
+            std::snprintf(buf, sizeof(buf), "%02X", static_cast<unsigned>(pat[i] & 0xFF));
+            out.append(buf);
+        }
     }
     return out;
 }
@@ -183,10 +218,30 @@ std::vector<DeviceProtocolRule> load_protocol_rules_from_string(const std::strin
         else if (k == "feature_report_id") cur.feature_report_id = static_cast<uint8_t>(parse_int_val(v, 0) & 0xFF);
         else if (k == "match_offset") cur.match_offset = parse_int_val(v, -1);
         else if (k == "match_value") cur.match_value = static_cast<uint8_t>(parse_hex16(v) & 0xFF);
+        else if (k == "match_hex") cur.match_pattern = parse_hex_pattern(v);
         else if (k == "bat_offset") cur.bat_offset = parse_int_val(v, 6);
+        else if (k == "bat_mask") cur.bat_mask = static_cast<uint8_t>(parse_hex16(v) & 0xFF);
+        else if (k == "bat_shift") cur.bat_shift = static_cast<uint8_t>(std::clamp(parse_int_val(v, 0), 0, 7));
+        else if (k == "bat_format") {
+            std::string fmt = to_lower_ascii(v);
+            if (fmt == "u16le") cur.bat_width = 2;
+            else if (fmt == "u16be") cur.bat_width = 3;
+            else cur.bat_width = 1;
+        }
+        else if (k == "bat_invert") cur.bat_invert = (parse_int_val(v, 0) != 0);
+        else if (k == "bat_min") cur.bat_min = std::max(0, parse_int_val(v, 0));
         else if (k == "bat_max") cur.bat_max = std::max(1, parse_int_val(v, 100));
+        else if (k == "online_offset") cur.online_offset = parse_int_val(v, -1);
+        else if (k == "online_value") cur.online_value = static_cast<int>(parse_hex16(v) & 0xFF);
         else if (k == "chg_offset") cur.chg_offset = parse_int_val(v, -1);
         else if (k == "chg_mask") cur.chg_mask = static_cast<uint8_t>(parse_hex16(v) & 0xFF);
+        else if (k == "chg_value") cur.chg_value = static_cast<int>(parse_hex16(v) & 0xFF);
+        else if (k == "tx2_hex") cur.tx2_bytes = parse_hex_bytes(v);
+        else if (k == "match2_hex") cur.match2_pattern = parse_hex_pattern(v);
+        else if (k == "match2_offset") cur.match2_offset = std::max(0, parse_int_val(v, 0));
+        else if (k == "delay_ms") cur.delay_ms = static_cast<uint16_t>(std::clamp(parse_int_val(v, 0), 0, 500));
+        else if (k == "read_retries") cur.read_retries = static_cast<uint8_t>(std::clamp(parse_int_val(v, 5), 1, 12));
+        else if (k == "checksum") cur.checksum = to_lower_ascii(v);
         else if (k == "ble_addr") cur.ble_addr = parse_ble_mac(v);
         else if (k == "xinput_gate") cur.xinput_gate = (parse_int_val(v, 1) != 0);
     }
@@ -265,17 +320,44 @@ bool save_protocol_rules(const std::wstring& file_path,
         if (r.engine == "hid_feature") {
             std::fprintf(fp, "feature_report_id=%d\n", static_cast<int>(r.feature_report_id));
         }
-        if (r.match_offset >= 0) {
+        if (!r.match_pattern.empty()) {
+            if (r.match_offset > 0) std::fprintf(fp, "match_offset=%d\n", r.match_offset);
+            std::string mh = format_hex_pattern(r.match_pattern);
+            std::fprintf(fp, "match_hex=%s\n", mh.c_str());
+        } else if (r.match_offset >= 0) {
             std::fprintf(fp, "match_offset=%d\n", r.match_offset);
             std::fprintf(fp, "match_value=%02X\n", r.match_value);
         }
         if (r.engine == "hid_query" || r.engine == "hid_feature") {
             std::fprintf(fp, "bat_offset=%d\n", r.bat_offset);
+            if (r.bat_mask != 0xFF) std::fprintf(fp, "bat_mask=%02X\n", r.bat_mask);
+            if (r.bat_shift != 0) std::fprintf(fp, "bat_shift=%u\n", static_cast<unsigned>(r.bat_shift));
+            if (r.bat_width == 2) std::fprintf(fp, "bat_format=u16le\n");
+            else if (r.bat_width == 3) std::fprintf(fp, "bat_format=u16be\n");
+            if (r.bat_invert) std::fprintf(fp, "bat_invert=1\n");
+            if (r.bat_min != 0) std::fprintf(fp, "bat_min=%d\n", r.bat_min);
             if (r.bat_max != 100) std::fprintf(fp, "bat_max=%d\n", r.bat_max);
+            if (r.online_offset >= 0) {
+                std::fprintf(fp, "online_offset=%d\n", r.online_offset);
+                if (r.online_value >= 0) std::fprintf(fp, "online_value=%02X\n", static_cast<unsigned>(r.online_value));
+            }
             if (r.chg_offset >= 0) {
                 std::fprintf(fp, "chg_offset=%d\n", r.chg_offset);
                 std::fprintf(fp, "chg_mask=%02X\n", r.chg_mask);
+                if (r.chg_value >= 0) std::fprintf(fp, "chg_value=%02X\n", static_cast<unsigned>(r.chg_value));
             }
+            if (!r.tx2_bytes.empty()) {
+                std::string hx2 = format_hex_bytes(r.tx2_bytes);
+                std::fprintf(fp, "tx2_hex=%s\n", hx2.c_str());
+            }
+            if (!r.match2_pattern.empty()) {
+                if (r.match2_offset > 0) std::fprintf(fp, "match2_offset=%d\n", r.match2_offset);
+                std::string m2 = format_hex_pattern(r.match2_pattern);
+                std::fprintf(fp, "match2_hex=%s\n", m2.c_str());
+            }
+            if (r.delay_ms != 0) std::fprintf(fp, "delay_ms=%u\n", static_cast<unsigned>(r.delay_ms));
+            if (r.read_retries != 5) std::fprintf(fp, "read_retries=%u\n", static_cast<unsigned>(r.read_retries));
+            if (!r.checksum.empty()) std::fprintf(fp, "checksum=%s\n", r.checksum.c_str());
         }
         std::fprintf(fp, "\n");
     }

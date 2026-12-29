@@ -47,6 +47,12 @@ public:
     void set_desktop_pinned(bool pinned);
     bool desktop_pinned() const { return desktop_pinned_; }
 
+    bool is_temp_topmost() const { return temp_topmost_; }
+    void set_temp_topmost(bool on, bool activate = false);
+
+    void set_hidden_device_ids(const std::vector<std::string>& ids);
+    void set_hide_callbacks(PinCallback on_hide, ActionCallback on_restore_hidden);
+
     void load_saved_layout();
     void reset_layout();
 
@@ -61,8 +67,11 @@ private:
     LRESULT handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 
     std::vector<DeviceBattery> visible_devices() const;
+    bool is_device_hidden(const std::string& id) const;
     const DeviceBattery* find_selected_device() const;
     void compute_card_size_dip(float& out_w, float& out_h, size_t& out_cols) const;
+    bool wants_bottom_layer() const { return desktop_pinned_ && !temp_topmost_; }
+    void apply_z_order();
 
     void render_layered(bool keep_anchor);
     void sync_anim_timer();
@@ -82,8 +91,10 @@ private:
                    Gdiplus::RectF rc, Gdiplus::StringAlignment align, Gdiplus::Color col);
 
     Gdiplus::RectF detail_back_rect() const;
+    Gdiplus::RectF detail_hide_rect() const;
     Gdiplus::RectF detail_pin_rect() const;
     Gdiplus::RectF detail_refresh_rect() const;
+    Gdiplus::RectF empty_restore_rect(float cw) const;
     Gdiplus::RectF resize_grip_rect(float cw, float ch) const;
     float effective_scale() const { return dpi_scale_ * ui_scale_; }
     void save_layout() const;
@@ -96,14 +107,21 @@ private:
     ActionCallback on_refresh_;
     MenuCallback on_menu_;
     PinCallback on_pin_;
+    PinCallback on_hide_;
+    ActionCallback on_restore_hidden_;
     MonitorSnapshot snap_;
     bool show_offline_ = true;
     bool charging_anim_ = true;
     bool desktop_pinned_ = false;
+    bool temp_topmost_ = false;
+    bool card_hover_peek_ = false;
+    bool card_peek_pending_ = false;
+    DWORD suppress_card_peek_until_ = 0;
     bool anim_timer_active_ = false;
     DWORD anim_start_tick_ = 0;
     std::string pinned_device_id_;
     std::string selected_device_id_;
+    std::vector<std::string> hidden_device_ids_;
 
     float dpi_scale_ = 1.0f;
     float ui_scale_  = 1.0f;
@@ -120,7 +138,8 @@ private:
     float resize_base_cw_     = 332.0f;
 
     int hovered_tile_ = -1;
-    int hovered_detail_btn_ = 0; // 0=none, 1=back, 2=pin, 3=refresh
+    int hovered_detail_btn_ = 0; // 0=none, 1=back, 2=pin, 3=refresh, 4=hide
+    bool hovered_empty_restore_ = false;
     bool hovered_grip_ = false;
     bool tracking_mouse_ = false;
     bool menu_open_ = false;

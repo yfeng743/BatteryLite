@@ -4,20 +4,20 @@
 
 A lightweight Windows 10 / 11 system-tray battery monitor for wireless mice, gamepads, headsets, and keyboards. Built with C++20 and pure Win32 / GDI+, statically linked with no third-party DLLs.
 
-BatteryLite splits hardware discovery from the background tray app: run `BatteryLite-Setup` once to detect your peripherals and write only the matched entries into `devices.conf`. After that, the tray process polls only your own devices, sitting around **1–2 MB** in Task Manager (private working set) with a ~450 KB single executable.
+BatteryLite splits hardware discovery from the background tray app: run `BatteryLite-Setup` once to detect your peripherals and write only the matched entries into `devices.conf`. After that, the tray process polls only your own devices, sitting around **0.8–1.5 MB** in Task Manager (private working set) with a ~504 KB single executable.
 
 ## Editions
 
 | Edition | Files | Size | Notes |
 | :--- | :--- | :---: | :--- |
-| **Standard** | `BatteryLite.exe`<br>`BatteryLite-Setup.exe` | 450 KB<br>456 KB | Pure Win32, no WinRT. Supports Bluetooth, native wireless XInput, and 20 on-demand 2.4G HID protocol engines. |
-| **BLE Side-Channel** | `BatteryLite-BLE.exe`<br>`BatteryLite-Setup-BLE.exe` | 488 KB<br>511 KB | Adds 3 on-demand BLE side-channel engines (`ble_krly`, `ble_keylinker`, `ble_gatt_batt`) for third-party 2.4G XInput gamepads (e.g., EasySMX X5 Pro / X10 / X20) that don't expose battery over USB HID. Polls only while XInput is connected, throttled to 55s and disconnects immediately after reading. |
+| **Standard** | `BatteryLite.exe`<br>`BatteryLite-Setup.exe` | 504 KB<br>566 KB | Pure Win32, no WinRT, zero networking in tray app. Supports Bluetooth, native wireless XInput, and 23 on-demand 2.4G HID protocol engines. |
+| **BLE Side-Channel** | `BatteryLite-BLE.exe`<br>`BatteryLite-Setup-BLE.exe` | 542 KB<br>624 KB | Adds 3 on-demand BLE side-channel engines (`ble_krly`, `ble_keylinker`, `ble_gatt_batt`) for third-party 2.4G XInput gamepads (e.g., EasySMX X5 Pro / X10 / X20) that don't expose battery over USB HID. Polls only while XInput is connected, throttled to 55s and disconnects immediately after reading. |
 
 ## Screenshots
 
 ### Battery Card & Single-Device Detail View
 
-Overview card on the left, single-device detail view on the right (click any device ring to inspect details or pin it to the tray). Colors adapt by level (`<=20%` red, `21–30%` amber, `31–99%` green, `100%` white/black by theme), with optional charging animation, free drag, `75%–200%` scaling, and desktop pin mode.
+Overview card on the left, single-device detail view on the right (click any device ring to inspect details, pin it to the tray, or hide it — if all online devices are hidden, a fallback gray tray icon remains with one-click restore in the card or context menu). Colors adapt by level (`<=20%` red, `21–30%` amber, `31–99%` green, `100%` white/black by theme), with optional charging animation, free drag, `75%–200%` scaling, desktop-bottom pin mode (`HWND_BOTTOM`, hover/click tray or hover the card itself to temporarily peek on top without stealing focus), and a 10-minute 2.4G sleep grace period so sleeping mice don't vanish when offline devices are hidden.
 
 ![Battery Card and Single-Device Detail](docs/images/main-card.png)
 
@@ -35,14 +35,14 @@ Custom GDI+ menu with inline toggle pills, 3-way tray icon style switcher, and l
 
 ### Setup Wizard
 
-Matches 69 built-in + external (`catalog/protocols.conf`) rules, writes only detected devices to `devices.conf`, safely probes unlisted HID devices (with manual confirmation), and exports zero-write HID Report ID fingerprints for unsupported peripherals.
+Matches **220** built-in + external (`catalog/protocols.conf`) rules with a manual **↓ Rules** button to hot-update the catalog over HTTPS (System32-locked `winhttp.dll`, TLS 1.2+, redirects disabled, strict engine/HID sandbox validation, zero networking in the tray app), writes only detected devices to `devices.conf`, safely probes unlisted HID devices using strong-fingerprint chip checks, and exports privacy-safe diagnostic reports (app version, Windows build, rule count, matched status, and zero-write HID Report ID fingerprints).
 
 ![Setup Wizard](docs/images/setup-wizard.png)
 
 ### Steady-State Memory & Size
 
 Measured on Windows 10 x64 after opening/closing the card and completing multiple 30s background poll cycles (steady state, not an instant post-trim trough):
-- **Standard (`BatteryLite.exe`)**: **`1.12 MB`** private working set (`4.12 MB` total WS, `3.38 MB` commit), `0% CPU` / `0% GPU` at idle.
+- **Standard (`BatteryLite.exe`)**: **`0.82 MB`** private working set (`3.00 MB` total WS, `3.39 MB` commit, `GDI 14 / USER 18`), `0% CPU` / `0% GPU` at idle.
 - **BLE Edition (`BatteryLite-BLE.exe`)**: When no BLE side-channel gamepad is connected, WinRT is never loaded and both editions sit virtually identical (`0.1–0.2 MB` variance is normal Windows working-set paging). With a BLE side-channel gamepad online and the WinRT Bluetooth stack loaded, steady-state private working set is **`1.51 MB`** (`4.82 MB` total WS, `4.20 MB` commit).
 
 ![Steady-State Memory Footprint](docs/images/memory-usage.png)
@@ -58,22 +58,23 @@ Measured on Windows 10 x64 after opening/closing the card and completing multipl
 - **Always On**:
   - **Bluetooth**: Classic HFP and BLE GATT via Windows APIs.
   - **Native Wireless XInput**: Dynamically loaded `xinput1_4.dll`.
-- **On-Demand 2.4G HID (20 engines, active only when written to `devices.conf`)**:
-  - **Logitech** (`hidpp20`) — Lightspeed / Bolt / Unifying mice, keyboards, headsets
-  - **Razer** (`razer`) — Wireless mice & keyboards (90-byte protocol)
-  - **Sony PlayStation** (`sony_pad`) — DualSense / DualShock 4 (including DS4-mode dongles)
+- **On-Demand 2.4G HID (23 engines / 220 built-in rules, active only when written to `devices.conf`)**:
+  - **Logitech** (`hidpp20`, `hid_query`) — Lightspeed / Bolt / Unifying mice & keyboards; G PRO / PRO X / PRO X 2 / G325 / G522 / PRO X 3 / G733 / G535 / G533 / G935 headsets; Astro A50 / A20 X
+  - **Razer** (`razer`, `razer_headset`) — Wireless mice & keyboards (90B); BlackShark V3 / V3 X / V2 HS / V2 Pro, Kraken V4, Barracuda X, Nari headsets
+  - **SteelSeries** (`steelseries_headset`, `steelseries_mouse`) — Arctis 7 / 7+ / 9, Arctis Nova 3P / 5 / 7 / Pro Wireless; Aerox / Rival / Prime mice
+  - **HyperX** (`hyperx_headset`, `hid_query`) — Cloud II Core / Cloud III / Cloud III S / Cloud II / Cloud Alpha / Flight / Flight S / Flight 2 / Stinger 2
+  - **Corsair** (`corsair_headset`) — VOID / VOID v2 / HS70 / HS80 / Virtuoso headsets & Slipstream mice/keyboards (incl. K65 PLUS)
+  - **ASUS ROG** (`asus_rog`, `hid_query`) — Falchion / Azoth / Azoth X / Scope II / Claymore II / Omni Receiver; Pelta / Delta II / Cetra SpeedNova headsets
+  - **Sony** (`sony_pad`, `sony_inzone`) — DualSense / DualShock 4 gamepads; INZONE H5 / H9 II / INZONE Buds
   - **Nintendo** (`switch_pro`) — Switch Pro (including Switch-mode dongles)
-  - **ASUS ROG** (`asus_rog`) — ROG wireless keyboards & mice
-  - **SteelSeries** (`steelseries_mouse`, `steelseries_headset`) — Aerox / Rival / Prime, Arctis / Nova
-  - **Corsair** (`corsair_headset`) — VOID / HS70 / HS80 / Virtuoso
-  - **HyperX** (`hyperx_headset`) — Cloud II / Cloud II Core / Cloud III / Cloud Alpha / Flight
-  - **GameSir** (`gamesir_24g`) — 2.4G dongles
-  - **BETOP** (`betop_24g`) — 2.4G gamepads
-  - **ATK / VXE / VGN / WLMouse & CompX OEMs** (`hid_query`, `hid_feature`, `bytech_8k`) — CompX mice, ATK 8K keyboards, generic single-packet devices
-  - **MCHOSE** (`mchose_v3`, `bytech_mouse`, `mchose_legacy`) — A7 V3, G7 Max (`41E4:1001`), legacy wireless peripherals
-  - **AULA / BY Tech** (`bytech_8k`, `bytech_mouse`) — HERO 68 Air/XS 8K receiver (`372E:106C`), BY Tech mice
-  - **LeadJoy / LiteEMF** (`leadjoy_zhiwan`) — LeadJoy Xeno Pro (`4131:830A`, wake gamepad first)
+  - **ZOWIE / VAXEE / LAMZU / Pulsar / WLMouse / G-Wolves / Ninjutso / Incott / Keychron / CHERRY** (`hid_query`, `hid_feature`) — ZOWIE EC-CW, VAXEE, LAMZU Maya X / Inca, Pulsar (incl. B4), WLMouse Beast X, Ninjutso Sora V2, Incott G23/G24, Keychron M1–M7 / M4 / 8K
+  - **ATK / VXE / VGN / Scyrox** (`hid_query`, `hid_feature`, `bytech_8k`, `mchose_legacy`) — CompX mice, NearLink, Hechi A9 Pro Max, Duckbill, VGN F1 V5 / ryMs, Scyrox V12M/V12L/V8s, ATK 8K keyboards, Neptune N9 V2 / Zhouting Pro headsets
+  - **MCHOSE / YJX-CHIP** (`mchose_v3`, `bytech_mouse`, `mchose_legacy`, `hid_query`, `hid_feature`) — A7/A5/K7/R7 V3, G7 (`A8A5:2255`) / G3 / A7e / TAIDU TSG809, G7 Max, inverted-Feature mice, G75/G87/K87/G98 keyboards, X9 / V9 / R9 headsets
+  - **IPI / EWEADN / Valkyrie / BY Tech / Rongyuan / AULA / SONiX** (`bytech_mouse`, `bytech_8k`, `mchose_legacy`, `hid_feature`, `hid_query`) — IPI Float/PIAO (`372E:1014`), EWEADN S9 Pro, Valkyrie VK M1–M5, AULA HERO 68 / F87 / F99 Pro, Rongyuan receivers, SONiX 2.4G keyboards (RK / AULA / AJAZZ / WOB / PMO / WEIKAV), Lingbao K98
   - **RAWM / SADES** (`rawm`) — Nordic ESB wireless mice
+  - **Rapoo** (`rapoo_24g`) — VT9 / VT7 / VT3 / VT0 / MT760 mice & V700DIY keyboards
+  - **Lenovo Legion / AJAZZ / Darmoshark / Dareu / Akko / HECATE / MOONDROP / XIBERIA / FIFINE** (`hid_query`, `hid_feature`) — Legion M6X / Pro / 8K, AJAZZ AHUB / AJ200 / AJ179 V2, Darmoshark M3, Akko / Rainy75, HECATE G3M PRO / G2 MAX, MOONDROP GM01 Pro, XIBERIA T7, FIFINE HT6, Lofree
+  - **Flydigi / GameSir / BETOP / LeadJoy** (`hid_query`, `gamesir_24g`, `betop_24g`, `leadjoy_zhiwan`) — Flydigi Vader 4 Pro / APEX 5 / Vader 5 Pro / New-Gen, GameSir Cyclone 2 / Super Nova, BETOP 2.4G, LeadJoy Xeno Pro (`4131:830A`)
   - **Standard USB-IF HID** (`hid_std_batt`) — Standard HID Battery Page devices
 - **On-Demand BLE Side-Channel (BLE edition only, 3 engines)**:
   - `ble_krly` (QMacro / EasySMX X5 Pro, X10), `ble_keylinker`, `ble_gatt_batt` (`0x180F`).
@@ -89,7 +90,7 @@ build.bat
 CLI flags:
 - `BatteryLite.exe --demo [--lang=en|--lang=zh]`
 - `BatteryLite.exe --probe`
-- `BatteryLite-Setup.exe --auto [--deep-probe] [--dump-feedback]`
+- `BatteryLite-Setup.exe --auto [--update-catalog] [--deep-probe] [--dump-feedback]`
 
 ## License
 

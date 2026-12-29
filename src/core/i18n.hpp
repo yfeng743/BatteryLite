@@ -24,6 +24,7 @@ struct UiStrings {
     const wchar_t* menu_hover_preview_short;
     const wchar_t* menu_multi_icon_short;
     const wchar_t* menu_show_offline_short;
+    const wchar_t* menu_restore_hidden_prefix;
     const wchar_t* menu_charge_anim_short;
     const wchar_t* menu_language_short;
     const wchar_t* menu_lang_auto_short;
@@ -36,6 +37,7 @@ struct UiStrings {
 
     const wchar_t* tip_click_detail;
     const wchar_t* tip_empty;
+    const wchar_t* tip_all_hidden;
     const wchar_t* tip_charging;
     const wchar_t* tip_asleep;
     const wchar_t* tip_asleep_short;
@@ -45,7 +47,10 @@ struct UiStrings {
     // 卡片与二级详情页
     const wchar_t* card_empty_title;
     const wchar_t* card_empty_hint;
+    const wchar_t* card_hidden_only_title;
+    const wchar_t* card_hidden_only_btn;
     const wchar_t* btn_back_all;
+    const wchar_t* btn_hide_device;
     const wchar_t* btn_pin_tray;
     const wchar_t* btn_pinned_tray;
     const wchar_t* status_online;
@@ -81,6 +86,7 @@ inline constexpr UiStrings kZhStrings = {
     L"悬停托盘预览",
     L"每台设备独立图标",
     L"显示离线设备",
+    L"恢复已隐藏设备",
     L"充电呼吸动画",
     L"语言",
     L"自动",
@@ -93,6 +99,7 @@ inline constexpr UiStrings kZhStrings = {
 
     L"BatteryLite（点击展开详情）",
     L"BatteryLite\n未检测到无线外设（点击查看 / 右键设置）",
+    L"BatteryLite\n所有设备已隐藏（点击或右键可恢复显示）",
     L" · 充电中",
     L"已连接（待唤醒）",
     L"待唤醒",
@@ -101,7 +108,10 @@ inline constexpr UiStrings kZhStrings = {
 
     L"未检测到已接入的无线外设",
     L"按 F5 刷新 · 右键运行 Setup 检测协议",
+    L"暂无可见设备",
+    L"恢复已隐藏设备",
     L"← 全部",
+    L"隐藏",
     L"固定到托盘",
     L"已固定托盘",
     L"在线",
@@ -137,6 +147,7 @@ inline constexpr UiStrings kEnStrings = {
     L"Hover Tray Preview",
     L"Separate Tray Icons",
     L"Show Offline Devices",
+    L"Restore Hidden",
     L"Charging Animation",
     L"Language",
     L"Auto",
@@ -149,6 +160,7 @@ inline constexpr UiStrings kEnStrings = {
 
     L"BatteryLite (Click for details)",
     L"BatteryLite\nNo wireless devices found (Click / Right-click)",
+    L"BatteryLite\nAll devices hidden (Click / Right-click to restore)",
     L" · Charging",
     L"Connected (Asleep)",
     L"Asleep",
@@ -157,7 +169,10 @@ inline constexpr UiStrings kEnStrings = {
 
     L"No wireless devices detected",
     L"Press F5 to refresh · Right-click for Setup",
+    L"No visible devices",
+    L"Restore Hidden",
     L"← All",
+    L"Hide",
     L"Pin to Tray",
     L"Pinned ✓",
     L"Online",

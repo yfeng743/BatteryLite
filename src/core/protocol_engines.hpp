@@ -39,22 +39,25 @@ struct HidReportFingerprint {
 // 支持：
 // - rawm                : RAWM / SADES 2.4G 无线鼠标（Nordic ESB JSON 分片协议，兼容旧名 builtin_rawm）
 // - hid_std_batt        : 标准 USB-IF HID 电池用量（UsagePage 0x06/0x20 或 0x85/0x66，纯只读）
-// - hid_query           : 通用 Output->Input 查询（ATK/VXE/VGN CompX、主流 2.4G 耳机等）
-// - hid_feature         : 通用 SetFeature->GetFeature 查询
-// - hidpp20             : 罗技 HID++ 2.0 (Lightspeed / Bolt / Unifying 鼠标/键盘/耳机)
-// - razer               : 雷蛇 90 字节无线协议（带 XOR 校验，自动尝试 0x1F / 0x3F 事务号）
-// - gamesir_24g         : 盖世小鸡 2.4G 接收器私有报告（如 Cyclone 2 VID 3537）
+// - hid_query           : 增强声明式 Output->Input 查询（支持多字节匹配、掩码、电压映射、两步查充电与校验和）
+// - hid_feature         : 增强声明式 SetFeature->GetFeature 查询
+// - hidpp20             : 罗技 HID++ 2.0（鼠标/键盘 + G PRO/G733/G535/G533/G935 无线耳机电压曲线）
+// - razer               : 雷蛇 90 字节无线鼠标/键盘协议（XOR 校验）
+// - razer_headset       : 雷蛇无线耳机（BlackShark V3/V2 HS/V2 Pro/V3 X、Kraken V4、Barracuda X、Nari）
+// - gamesir_24g         : 盖世小鸡 2.4G 手柄接收器私有报告（Cyclone 2 等 VID 3537）
 // - sony_pad            : PlayStation DualSense / DualShock 4（含切换至 DS4 模式的第三方 2.4G 手柄）
-// - mchose_v3           : 迈从 MCHOSE V3 系列无线鼠标（VID 3837, FF01:0001, 64B Report ID 0x4D）
-// - mchose_legacy       : 迈从/BY 旧版 20B 协议（Command 0x4A）
+// - sony_inzone         : 索尼 INZONE 无线耳机/耳塞（H5 / H9 II / INZONE Buds）
+// - mchose_v3           : 迈从 MCHOSE V3 系列无线鼠标（VID 3837, FF01/FF0B, 64B Report ID 0x4D）
+// - mchose_legacy       : CompX / 北盈 20B 键盘 0x13 协议（狼蛛 F87/F99 Pro、迈从 G75/K87、VGN、RK 等，带 sum8 校验）
 // - bytech_mouse        : BY Tech / 迈从 PixArt 鼠标（41E4:1001 G7 Max / 372E, FF00 Feature 0x03）
 // - bytech_8k           : 北盈 8K 键盘接收器（372E:106C AULA HERO 68 / ATK 8K, FF60:0061 20B 0x87）
+// - rapoo_24g           : 雷柏 Rapoo 2.4G 鼠键（VT9/VT7/VT3/VT0/MT760/V700DIY，绝不触碰 Feature 0x2B）
 // - leadjoy_zhiwan      : LeadJoy / LiteEMF 天剑 Pro / Xeno Pro（4131:830A, FF80:0001 65B MessagePack）
-// - asus_rog            : 华硕 ROG 无线键盘/鼠标（VID 0B05, FF00:0001, 如 ROG FALCHION 193E）
+// - asus_rog            : 华硕 ROG 无线键盘/鼠标（VID 0B05, FF00:0001）
 // - steelseries_mouse   : 赛睿无线鼠标（VID 1038, Aerox / Rival / Prime, 0xD2 / 0x92）
-// - steelseries_headset : 赛睿无线耳机（VID 1038, Arctis / Nova 系列）
-// - hyperx_headset      : 极度未知无线耳机（Cloud II Core/III 66-89、Cloud II 06-FF-BB、Cloud Alpha、Flight）
-// - corsair_headset     : 海盗船无线耳机（VID 1B1C, VOID / HS70 / HS80 / Virtuoso）
+// - steelseries_headset : 赛睿无线耳机（VID 1038, Arctis 7/7+/9 / Nova 3P/5/7/Pro Wireless）
+// - hyperx_headset      : 极度未知无线耳机（Cloud II Core/III/III S/II/Alpha/Flight/Flight S/Stinger 2）
+// - corsair_headset     : 海盗船无线耳机与 Slipstream（VOID/v2 / HS70/HS80 / Virtuoso / K65 PLUS）
 // - switch_pro          : Nintendo Switch Pro 及切至 Switch 模式的第三方 2.4G 手柄（057E:2009）
 // - betop_24g           : 北通 BETOP 无线手柄 2.4G 协议（VID 20BC）
 ProtocolQueryResult query_protocol_rule(const DeviceProtocolRule& rule,

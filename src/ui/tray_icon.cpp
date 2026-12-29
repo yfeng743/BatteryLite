@@ -257,6 +257,16 @@ void TrayIcon::set_pinned_device_id(const std::string& id) {
     update(last_snap_);
 }
 
+void TrayIcon::set_hidden_device_ids(const std::vector<std::string>& ids) {
+    if (hidden_device_ids_ == ids) return;
+    hidden_device_ids_ = ids;
+    update(last_snap_);
+}
+
+bool TrayIcon::is_device_hidden(const std::string& id) const {
+    return std::find(hidden_device_ids_.begin(), hidden_device_ids_.end(), id) != hidden_device_ids_.end();
+}
+
 void TrayIcon::recreate() {
     if (!owner_) return;
     for (auto& slot : slots_) {
@@ -280,8 +290,11 @@ void TrayIcon::update(const MonitorSnapshot& snap) {
 
     std::vector<DesiredIcon> desired;
 
+    std::vector<const DeviceBattery*> visible_devs;
     std::vector<const DeviceBattery*> online_devs;
     for (const auto& d : snap.devices) {
+        if (is_device_hidden(d.id)) continue;
+        visible_devs.push_back(&d);
         if (d.online) online_devs.push_back(&d);
     }
 
@@ -338,7 +351,8 @@ void TrayIcon::update(const MonitorSnapshot& snap) {
 
         std::wstring tip = s.tip_click_detail;
         int shown = 0;
-        for (const auto& d : snap.devices) {
+        for (const auto* dp : visible_devs) {
+            const auto& d = *dp;
             if (!d.online && shown >= 3) continue;
             if (shown >= 4) break;
             tip += L"\n" + d.name + L": ";
@@ -351,8 +365,8 @@ void TrayIcon::update(const MonitorSnapshot& snap) {
             }
             ++shown;
         }
-        if (snap.devices.empty()) {
-            tip = s.tip_empty;
+        if (visible_devs.empty()) {
+            tip = snap.devices.empty() ? s.tip_empty : s.tip_all_hidden;
         }
         di.tip = std::move(tip);
         desired.push_back(std::move(di));

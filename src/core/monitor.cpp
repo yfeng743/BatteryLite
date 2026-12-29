@@ -128,12 +128,36 @@ void BatteryMonitor::run_poll_cycle(bool verbose) {
     {
         WinLockGuard lk(data_mtx_);
 
+        // 2.4G HID 接收器在位休眠保活宽限期（10 分钟）：
+        // 避免鼠标短时休眠在关闭“显示离线设备”后从卡片突然消失；
+        // 若超过 10 分钟持续无响应（如拿到其他电脑有线使用或关机），自动转为真正离线，绝不长期误导。
+        constexpr int64_t kWireless24GSleepGraceSec = 600;
+
         // 更新本次扫到的设备；若设备在线但暂时休眠没返回电量，保留上次已知电量；
         // 若设备从“离线/接收器名”恢复为“在线/真实型号名”，立即覆盖为最新在线状态与名称
         for (auto& dev : fresh) {
             seen_ids[dev.id] = true;
             auto it = cache_.find(dev.id);
             if (it != cache_.end()) {
+                const bool is_dongle_hid =
+                    (dev.connection == ConnectionType::Wireless24G) &&
+                    (dev.provider_name != "XInput") &&
+                    (dev.provider_name.rfind("ble_", 0) != 0);
+
+                if (!dev.online && is_dongle_hid &&
+                    it->second.percent.has_value() &&
+                    it->second.last_seen_unix > 0 &&
+                    (now - it->second.last_seen_unix) <= kWireless24GSleepGraceSec) {
+                    // 宽限期内保留上次已知电量并维持在线展示，但不刷新 last_seen_unix 且关闭充电态
+                    dev.online = true;
+                    dev.charging = false;
+                    dev.percent = it->second.percent;
+                    if (!it->second.name.empty()) dev.name = it->second.name;
+                    dev.last_seen_unix = it->second.last_seen_unix;
+                    it->second = std::move(dev);
+                    continue;
+                }
+
                 if (!dev.percent.has_value() && it->second.percent.has_value()) {
                     dev.percent = it->second.percent;
                 }

@@ -46,7 +46,39 @@ struct AppContext {
     POINT hover_last_pt{};
     DWORD hover_leave_since = 0;
     DWORD suppress_hover_until = 0;
+    std::vector<std::string> hidden_device_ids;
 };
+
+std::vector<std::string> parse_hidden_device_ids(const std::string& raw) {
+    std::vector<std::string> out;
+    size_t pos = 0;
+    while (pos < raw.size()) {
+        size_t sep = raw.find(';', pos);
+        std::string item = (sep == std::string::npos) ? raw.substr(pos) : raw.substr(pos, sep - pos);
+        if (!item.empty() && std::find(out.begin(), out.end(), item) == out.end()) {
+            out.push_back(std::move(item));
+        }
+        if (sep == std::string::npos) break;
+        pos = sep + 1;
+    }
+    return out;
+}
+
+std::string serialize_hidden_device_ids(const std::vector<std::string>& ids) {
+    std::string out;
+    for (size_t i = 0; i < ids.size(); ++i) {
+        if (i > 0) out.push_back(';');
+        out += ids[i];
+    }
+    return out;
+}
+
+void sync_hidden_devices(AppContext* ctx) {
+    if (!ctx) return;
+    bl::ui::TrayIcon::write_str_pref(L"HiddenDevices", serialize_hidden_device_ids(ctx->hidden_device_ids));
+    if (ctx->tray) ctx->tray->set_hidden_device_ids(ctx->hidden_device_ids);
+    if (ctx->flyout) ctx->flyout->set_hidden_device_ids(ctx->hidden_device_ids);
+}
 
 bool get_tray_hover_rect(const AppContext* ctx, RECT& out_rc) {
     if (ctx && ctx->tray && ctx->tray->get_icon_rect(ctx->hover_tray_uid, out_rc) &&
@@ -259,7 +291,9 @@ LRESULT CALLBACK host_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 GetCursorPos(&ctx->hover_last_pt);
                 ctx->hover_leave_since = 0;
 
-                if (!ctx->flyout->is_visible() && !ctx->hover_pending) {
+                const bool can_hover_show = !ctx->flyout->is_visible() ||
+                                            (ctx->flyout->desktop_pinned() && !ctx->flyout->is_temp_topmost());
+                if (can_hover_show && !ctx->hover_pending) {
                     ctx->hover_pending = true;
                     SetTimer(hwnd, kTimerHoverShow, kHoverShowDelayMs, nullptr);
                 }
@@ -269,7 +303,25 @@ LRESULT CALLBACK host_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (ctx->context_menu && ctx->context_menu->is_visible()) {
                     ctx->context_menu->hide();
                 }
-                if (ctx->flyout->is_visible()) {
+                if (ctx->flyout->desktop_pinned()) {
+                    if (!ctx->flyout->is_visible()) {
+                        ctx->flyout->show(get_current_snapshot(ctx), /*activate=*/true);
+                    } else if (!ctx->flyout->is_temp_topmost()) {
+                        ctx->flyout->set_temp_topmost(true, /*activate=*/true);
+                    } else if (ctx->flyout->is_hover_preview() &&
+                               GetTickCount() - ctx->flyout->last_show_tick() < 450) {
+                        KillTimer(hwnd, kTimerHoverWatch);
+                        ctx->flyout->promote_from_hover_preview();
+                    } else {
+                        KillTimer(hwnd, kTimerHoverWatch);
+                        ctx->flyout->set_temp_topmost(false, false);
+                        ctx->suppress_hover_until = GetTickCount() + 900;
+                    }
+                    if (!ctx->demo_mode && GetTickCount() - ctx->last_open_refresh_tick > 2500) {
+                        ctx->last_open_refresh_tick = GetTickCount();
+                        ctx->monitor->request_refresh(0);
+                    }
+                } else if (ctx->flyout->is_visible()) {
                     // 若刚刚通过悬停弹出（<450ms）用户顺手点了左键，转为正常交互焦点而不误关
                     if (ctx->flyout->is_hover_preview() &&
                         GetTickCount() - ctx->flyout->last_show_tick() < 450) {
@@ -302,16 +354,28 @@ LRESULT CALLBACK host_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (wp == kTimerHoverShow) {
                 KillTimer(hwnd, kTimerHoverShow);
                 ctx->hover_pending = false;
-                if (!ctx->hover_preview_enabled || ctx->flyout->is_visible()) return 0;
+                if (!ctx->hover_preview_enabled) return 0;
                 if (ctx->context_menu && ctx->context_menu->is_visible()) return 0;
                 if (GetTickCount() < ctx->suppress_hover_until) return 0;
+
+                const bool pinned_peek = ctx->flyout->is_visible() &&
+                                         ctx->flyout->desktop_pinned() &&
+                                         !ctx->flyout->is_temp_topmost();
+                if (ctx->flyout->is_visible() && !pinned_peek) return 0;
 
                 POINT cur{};
                 GetCursorPos(&cur);
                 RECT icon_rc{};
                 if (get_tray_hover_rect(ctx, icon_rc) && pt_in_padded(cur, icon_rc, 3)) {
-                    // 悬停预览以不抢焦点模式展开（不打断当前游戏或输入焦点）
-                    ctx->flyout->show(get_current_snapshot(ctx), /*activate=*/false);
+                    // 悬停预览以不抢焦点模式展开（固定底层时临时浮到顶层预览，移开再自动压回底层）
+                    if (pinned_peek) {
+                        ctx->flyout->set_temp_topmost(true, /*activate=*/false);
+                    } else {
+                        ctx->flyout->show(get_current_snapshot(ctx), /*activate=*/false);
+                        if (ctx->flyout->desktop_pinned()) {
+                            ctx->flyout->set_temp_topmost(true, /*activate=*/false);
+                        }
+                    }
                     ctx->hover_leave_since = 0;
                     SetTimer(hwnd, kTimerHoverWatch, 50, nullptr);
                     if (!ctx->demo_mode && GetTickCount() - ctx->last_open_refresh_tick > 2500) {
@@ -323,7 +387,7 @@ LRESULT CALLBACK host_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (wp == kTimerHoverWatch) {
                 if (!ctx->flyout->is_visible() || !ctx->flyout->is_hover_preview() ||
-                    ctx->flyout->desktop_pinned()) {
+                    (ctx->flyout->desktop_pinned() && !ctx->flyout->is_temp_topmost())) {
                     KillTimer(hwnd, kTimerHoverWatch);
                     ctx->hover_leave_since = 0;
                     return 0;
@@ -343,7 +407,11 @@ LRESULT CALLBACK host_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     } else if (now - ctx->hover_leave_since >= kHoverLeaveGraceMs) {
                         KillTimer(hwnd, kTimerHoverWatch);
                         ctx->hover_leave_since = 0;
-                        ctx->flyout->hide();
+                        if (ctx->flyout->desktop_pinned()) {
+                            ctx->flyout->set_temp_topmost(false, false);
+                        } else {
+                            ctx->flyout->hide();
+                        }
                     }
                 }
                 return 0;
@@ -374,8 +442,7 @@ LRESULT CALLBACK host_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     bool next = !ctx->flyout->desktop_pinned();
                     ctx->flyout->set_desktop_pinned(next);
                     if (next && !ctx->flyout->is_visible()) {
-                        bool menu_vis = ctx->context_menu && ctx->context_menu->is_visible();
-                        ctx->flyout->show(get_current_snapshot(ctx), !menu_vis);
+                        ctx->flyout->show(get_current_snapshot(ctx), /*activate=*/false);
                     }
                     return 0;
                 }
@@ -408,6 +475,12 @@ LRESULT CALLBACK host_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     bool next = !ctx->flyout->show_offline();
                     ctx->flyout->set_show_offline(next);
                     bl::ui::TrayIcon::write_bool_pref(L"ShowOffline", next);
+                    return 0;
+                }
+
+                case bl::ui::IDM_RESTORE_HIDDEN: {
+                    ctx->hidden_device_ids.clear();
+                    sync_hidden_devices(ctx);
                     return 0;
                 }
 
@@ -610,10 +683,26 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int) {
         [&](const std::string& pinned_id) {
             tray.set_pinned_device_id(pinned_id);
         });
+    ctx.hidden_device_ids = parse_hidden_device_ids(bl::ui::TrayIcon::read_str_pref(L"HiddenDevices"));
+    tray.set_hidden_device_ids(ctx.hidden_device_ids);
+
     flyout.set_show_offline(bl::ui::TrayIcon::read_bool_pref(L"ShowOffline", true));
     flyout.set_charging_animation(bl::ui::TrayIcon::read_bool_pref(L"ChargingAnim", true));
     flyout.load_saved_layout();
     flyout.set_pinned_device_id(tray.pinned_device_id());
+    flyout.set_hidden_device_ids(ctx.hidden_device_ids);
+    flyout.set_hide_callbacks(
+        [&](const std::string& id) {
+            if (!id.empty() &&
+                std::find(ctx.hidden_device_ids.begin(), ctx.hidden_device_ids.end(), id) == ctx.hidden_device_ids.end()) {
+                ctx.hidden_device_ids.push_back(id);
+                sync_hidden_devices(&ctx);
+            }
+        },
+        [&]() {
+            ctx.hidden_device_ids.clear();
+            sync_hidden_devices(&ctx);
+        });
     ctx.flyout = &flyout;
 
     bl::ui::ContextMenu context_menu(
@@ -624,6 +713,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int) {
             st.hover_preview  = ctx.hover_preview_enabled;
             st.multi_icon     = tray.multi_icon_mode();
             st.show_offline   = flyout.show_offline();
+            st.hidden_count   = ctx.hidden_device_ids.size();
             st.charge_anim    = flyout.charging_animation();
             st.autostart      = bl::ui::TrayIcon::is_autostart_enabled();
             st.icon_style     = tray.icon_style();
@@ -638,12 +728,15 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int) {
             if (!flyout.is_visible()) return;
             if (reason == bl::ui::MenuCloseReason::Escape ||
                 executed_cmd == bl::ui::IDM_REFRESH_NOW ||
-                executed_cmd == bl::ui::IDM_RESET_CARD_LAYOUT) {
+                executed_cmd == bl::ui::IDM_RESET_CARD_LAYOUT ||
+                executed_cmd == bl::ui::IDM_RESTORE_HIDDEN) {
                 flyout.focus_if_visible();
             } else if (reason == bl::ui::MenuCloseReason::OutsideClick) {
                 HWND fg = GetForegroundWindow();
                 if (!flyout.desktop_pinned() && fg != flyout.hwnd()) {
                     flyout.hide();
+                } else if (flyout.desktop_pinned() && flyout.is_temp_topmost() && fg != flyout.hwnd()) {
+                    flyout.set_temp_topmost(false, false);
                 }
             }
         });
@@ -679,7 +772,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int) {
             PostMessageW(host_hwnd, bl::ui::WM_DEVICES_UPDATED, 0, 0);
         });
         if (flyout.desktop_pinned()) {
-            flyout.show(monitor.snapshot());
+            flyout.show(monitor.snapshot(), /*activate=*/false);
         }
     }
 

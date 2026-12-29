@@ -29,6 +29,7 @@ constexpr UINT IDM_ICON_RING           = 1014;
 constexpr UINT IDM_ICON_NUMBER         = 1015;
 constexpr UINT IDM_ICON_BATTERY        = 1016;
 constexpr UINT IDM_TOGGLE_HOVER_PREVIEW = 1017;
+constexpr UINT IDM_RESTORE_HIDDEN      = 1018;
 
 enum class TrayIconStyle : int {
     Ring    = 0, // 圆环 + 设备轮廓（4x 满幅锐化）
@@ -58,6 +59,9 @@ public:
 
     void set_pinned_device_id(const std::string& id);
     const std::string& pinned_device_id() const { return pinned_device_id_; }
+
+    void set_hidden_device_ids(const std::vector<std::string>& ids);
+    bool is_device_hidden(const std::string& id) const;
 
     void update(const MonitorSnapshot& snap);
     void recreate();
@@ -94,6 +98,7 @@ private:
     bool suppress_tooltip_ = false;
     TrayIconStyle icon_style_ = TrayIconStyle::Ring;
     std::string pinned_device_id_;
+    std::vector<std::string> hidden_device_ids_;
     ULONG_PTR gdiplus_token_ = 0;
     std::vector<IconSlot> slots_;
     MonitorSnapshot last_snap_;

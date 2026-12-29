@@ -4,14 +4,14 @@
 
 Windows 10 / 11 轻量无线外设电量托盘工具，用 C++20 + 原生 Win32 / GDI+ 编写，全静态编译，无第三方 DLL 依赖。
 
-写这个工具的初衷很简单：手上的无线鼠标、手柄和蓝牙耳机分属不同品牌，不想为了看个电量在后台挂好几个占几百 MB 内存的官方驱动。BatteryLite 把“扫描设备和匹配协议”单独放在 `BatteryLite-Setup` 里，首次运行检测完只把本机实际用到的设备写进 `devices.conf`，主程序平时只查你自己的设备。常驻后台时任务管理器内存占用约 **1–2 MB**，单个 EXE 约 **450 KB**。
+写这个工具的初衷很简单：手上的无线鼠标、手柄和蓝牙耳机分属不同品牌，不想为了看个电量在后台挂好几个占几百 MB 内存的官方驱动。BatteryLite 把“扫描设备和匹配协议”单独放在 `BatteryLite-Setup` 里，首次运行检测完只把本机实际用到的设备写进 `devices.conf`，主程序平时只查你自己的设备。常驻后台时任务管理器内存占用约 **0.8–1.5 MB**，单个 EXE 约 **500 KB**。
 
 ## 两个版本怎么选
 
 | 版本 | 包含文件 | 大小 | 说明 |
 | :--- | :--- | :---: | :--- |
-| **标准版** | `BatteryLite.exe`<br>`BatteryLite-Setup.exe` | 450 KB<br>456 KB | 纯 Win32，不加载 WinRT。适合绝大多数用户，支持通用蓝牙、原生无线 XInput 手柄和 20 套 2.4G HID 协议。 |
-| **BLE 增强版** | `BatteryLite-BLE.exe`<br>`BatteryLite-Setup-BLE.exe` | 488 KB<br>511 KB | 在标准版基础上增加并发 BLE 侧信道（`KRLY/QMacro`、`KeyLinker`、手柄 `0x180F`），适合 2.4G XInput 模式下无法走 HID 读电的第三方手柄（例如易速马 X5 Pro / X10 / X20）。仅在检测到 XInput 在线时按 55 秒节流短连读取，读完即断。 |
+| **标准版** | `BatteryLite.exe`<br>`BatteryLite-Setup.exe` | 504 KB<br>566 KB | 纯 Win32，不加载 WinRT，主程序零联网。适合绝大多数用户，支持通用蓝牙、原生无线 XInput 手柄和 23 套 2.4G HID 协议引擎。 |
+| **BLE 增强版** | `BatteryLite-BLE.exe`<br>`BatteryLite-Setup-BLE.exe` | 542 KB<br>624 KB | 在标准版基础上增加并发 BLE 侧信道（`KRLY/QMacro`、`KeyLinker`、手柄 `0x180F`），适合 2.4G XInput 模式下无法走 HID 读电的第三方手柄（例如易速马 X5 Pro / X10 / X20）。仅在检测到 XInput 在线时按 55 秒节流短连读取，读完即断。 |
 
 ## 界面与功能说明
 
@@ -19,8 +19,9 @@ Windows 10 / 11 轻量无线外设电量托盘工具，用 C++20 + 原生 Win32 
 
 左图为多设备总览卡片，右图为点击任意设备圆环进入的单设备详情页：
 - 电量按档位变色：`≤20%` 红色、`21–30%` 琥珀色、`31–99%` 绿色、`100%` 随系统深浅主题切换白色或黑色；支持可选的充电呼吸/旋转动画。
-- 详情页可查看设备类型、连接方式、协议和最后更新时间，并支持一键把常用设备固定到托盘显示。
-- 卡片支持鼠标拖拽位置、滚轮或右下角拖拽缩放（`75%–200%`），也可以在右键菜单里固定在桌面不自动隐藏。
+- 详情页可查看设备类型、连接方式、协议和最后更新时间，支持一键把常用设备固定到托盘显示，或临时隐藏不需要显示的设备（全部隐藏时托盘仍保留兜底灰环图标，可在空态卡片或右键菜单一键恢复）。
+- 卡片支持鼠标拖拽位置、滚轮或右下角拖拽缩放（`75%–200%`），在右键菜单开启「固定在桌面」后会贴在普通窗口底层不遮挡游戏/视频，悬停或点击托盘图标、或将鼠标移至卡片上均可临时浮到最前查看（移开后自动压回底层，不抢占焦点）。
+- 2.4G 外设支持 10 分钟休眠保活宽限期：接收器在位且短时无线休眠时保留上次电量，不因关闭「显示离线设备」突然消失；异机使用或关机超过 10 分钟、或拔掉接收器后自动转为离线。
 
 ![电量卡片与单设备详情页](docs/images/main-card.png)
 
@@ -38,17 +39,17 @@ Windows 10 / 11 轻量无线外设电量托盘工具，用 C++20 + 原生 Win32 
 
 ### Setup 设备检测与配置向导
 
-`BatteryLite-Setup` 内置 69 条常见外设规则（同时支持外置 `catalog/protocols.conf` 扩充）：
+`BatteryLite-Setup` 内置 **220 条**高可信外设规则（同时支持外置 `catalog/protocols.conf` 扩充，点击右上角 **「↓ 规则库」** 可手动拉取仓库最新规则热更新；更新过程仅从 `System32` 加载 `winhttp.dll`、锁死 HTTPS TLS 1.2+ 与禁重定向，并经过严格引擎白名单与 HID 规则沙箱校验，主程序保持彻底离线）：
 - 检测到的蓝牙和原生 XInput 设备直接显示，2.4G HID 与 BLE 侧信道设备按需写入本机 `devices.conf` 并通知主程序热重载。
-- 遇到规则库里未收录的 2.4G 设备，默认先用零写入标准 HID 电池页和强校验协议做安全试探，命中后会给出实测电量由你核对确认后再写入；也可打开「深度试探」扩大范围。
-- 仍然无法识别的设备会在底部生成只读 HID Report ID 指纹与被动采样数据，点击「一键复制反馈报告」即可直接贴到 Issue 请求适配。
+- 遇到规则库里未收录的 2.4G 设备，默认先用零写入标准 HID 电池页和强校验公版方案（CompX CRC-0x55、HID++ 2.0、MCHOSE V3 XOR、Razer 90B CRC、BY Tech Feature-03 双变体、北盈 8K / 13-4A CRC、C-Media 55-65、EVision FF1C、永嘉微 YJX-CHIP AA-30）做安全试探，命中后会给出实测电量由你核对确认后再写入；也可打开「深度试探」扩大范围。
+- 仍然无法识别的设备会在底部生成脱敏诊断报告（含程序版本、系统 Build、规则库统计、已命中设备状态与只读 HID Report ID 指纹，不含用户名、路径或序列号），点击「一键复制反馈报告」即可直接贴到 Issue 请求适配。
 
 ![Setup 设备检测向导](docs/images/setup-wizard.png)
 
 ### 内存与体积实测
 
 下图为 Windows 10 x64 本机实测数据（正常开关卡片并经过多轮后台 30 秒轮询后的稳态值，非刚修剪工作集时的瞬时谷值）：
-- **标准版（`BatteryLite.exe`）**：稳态专用工作集约 **`1.12 MB`**（总工作集 `4.12 MB`，提交内存 `3.38 MB`），静默 `0% CPU`、`0% GPU`。
+- **标准版（`BatteryLite.exe`）**：稳态专用工作集约 **`0.82 MB`**（总工作集 `3.00 MB`，提交内存 `3.39 MB`，GDI `14` / USER `18`），静默 `0% CPU`、`0% GPU`。
 - **BLE 增强版（`BatteryLite-BLE.exe`）**：未连接 BLE 侧信道手柄时，BLE 版不会加载 WinRT 组件，两版静默稳态基本持平（`0.1–0.2 MB` 差值为 Windows 工作集分页正常波动）；手柄开机触发 BLE 侧信道读电并加载 WinRT 蓝牙栈后，稳态专用工作集约 **`1.51 MB`**（总工作集 `4.82 MB`，提交内存 `4.20 MB`）。
 
 ![稳态内存与体积实测](docs/images/memory-usage.png)
@@ -65,25 +66,26 @@ Windows 10 / 11 轻量无线外设电量托盘工具，用 C++20 + 原生 Win32 
   - **通用蓝牙**：Windows 经典蓝牙 HFP 与 BLE GATT（蓝牙耳机、鼠标、键盘、手柄等）。
   - **原生无线 XInput**：动态加载系统 `xinput1_4.dll`，支持 Xbox 无线手柄及原生上报电量的 XInput 手柄。
 
-- **按需启用 2.4G HID（由 Setup 检测到后写入 `devices.conf` 生效，共 20 套引擎）**：
+- **按需启用 2.4G HID（由 Setup 检测到后写入 `devices.conf` 生效，共 23 套引擎 / 220 条内置规则）**：
 
 | 品牌 / 类型 | 引擎名 | 覆盖范围示例 |
 | :--- | :--- | :--- |
-| **Logitech 罗技** | `hidpp20` | Lightspeed / Bolt / Unifying 无线鼠标、键盘、耳机 |
-| **Razer 雷蛇** | `razer` | 雷蛇无线鼠标、键盘（90B 协议） |
-| **Sony PlayStation 索尼** | `sony_pad` | DualSense / DualSense Edge / DualShock 4（含切至 DS4 模式的第三方手柄） |
+| **Logitech 罗技** | `hidpp20` / `hid_query` | Lightspeed / Bolt / Unifying 鼠键、G PRO / PRO X / PRO X 2 / G325 / G522 / PRO X 3 / G733 / G535 / G533 / G935 耳机、Astro A50 / A20 X |
+| **Razer 雷蛇** | `razer` / `razer_headset` | 雷蛇无线鼠键（90B）、BlackShark V3/V3 X/V2 HS/V2 Pro、Kraken V4、Barracuda X、Nari 耳机 |
+| **SteelSeries 赛睿** | `steelseries_headset` / `steelseries_mouse` | Arctis 7/7+/9、Arctis Nova 3P/5/7/Pro Wireless 耳机，Aerox / Rival / Prime 鼠标 |
+| **HyperX 极度未知** | `hyperx_headset` / `hid_query` | Cloud II Core / Cloud III / Cloud III S / Cloud II / Cloud Alpha / Flight / Flight S / Flight 2 / Stinger 2 |
+| **Corsair 海盗船** | `corsair_headset` | VOID / VOID v2 / HS70 / HS80 / Virtuoso 无线耳机及 Slipstream 鼠键（含 K65 PLUS） |
+| **ASUS ROG 华硕** | `asus_rog` / `hid_query` | ROG Falchion / Azoth / Azoth X / Scope II / Claymore II / Omni 接收器鼠键、ROG Pelta / Delta II / Cetra SpeedNova 耳机 |
+| **Sony 索尼** | `sony_pad` / `sony_inzone` | DualSense / DualSense Edge / DualShock 4 手柄、INZONE H5 / H9 II / INZONE Buds |
 | **Nintendo 任天堂** | `switch_pro` | Switch Pro（含切至 Switch 模式的第三方手柄） |
-| **ASUS ROG 华硕** | `asus_rog` | ROG 无线键盘、鼠标（如 Falchion / Azoth / Omni 接收器） |
-| **SteelSeries 赛睿** | `steelseries_mouse` / `steelseries_headset` | Aerox / Rival / Prime 鼠标、Arctis / Nova 耳机 |
-| **Corsair 海盗船** | `corsair_headset` | VOID / HS70 / HS80 / Virtuoso 无线耳机 |
-| **HyperX 极度未知** | `hyperx_headset` | Cloud II / Cloud II Core / Cloud III / Cloud Alpha / Flight 无线耳机 |
-| **GameSir 盖世小鸡** | `gamesir_24g` | 盖世小鸡 2.4G 接收器手柄 |
-| **BETOP 北通** | `betop_24g` | 北通 2.4G 手柄 |
-| **ATK / VXE / VGN / WLMouse 等** | `hid_query` / `hid_feature` / `bytech_8k` | CompX 公模鼠标、ATK 8K 键盘（A87/A98/RS8）及通用单包查询外设 |
-| **MCHOSE 迈从** | `mchose_v3` / `bytech_mouse` / `mchose_legacy` | 迈从 A7 V3、G7 Max（41E4:1001）及旧版无线键鼠 |
-| **AULA 狼蛛 / BY Tech 北盈** | `bytech_8k` / `bytech_mouse` | 狼蛛 HERO 68 Air/XS 8K 接收器（372E:106C）、IPI Float / PIAO 等鼠标 |
-| **LeadJoy / LiteEMF** | `leadjoy_zhiwan` | LeadJoy 天剑 Pro / Xeno Pro（4131:830A，唤醒开机后识别） |
+| **ZOWIE / VAXEE / LAMZU / Pulsar 等** | `hid_query` / `hid_feature` | 卓威 EC-CW、VAXEE / ZYGEN、兰族 Maya X / Inca、Pulsar（含 B4）、WLMouse Beast X、G-Wolves、Ninjutso Sora V2、Incott G23/G24、Endgame Gear、Keychron M1–M7 / M4 / 8K、CHERRY |
+| **ATK / VXE / VGN / Scyrox** | `hid_query` / `hid_feature` / `bytech_8k` / `mchose_legacy` | CompX 全系鼠标、星闪 NearLink、Hechi A9 Pro Max、Duckbill、VGN 蜻蜓 F1 V5 / ryMs、Scyrox V12M/V12L/V8s、ATK 8K 键盘、Neptune N9 V2 / 周听 Pro 耳机 |
+| **MCHOSE 迈从 / YJX-CHIP** | `mchose_v3` / `bytech_mouse` / `mchose_legacy` / `hid_query` / `hid_feature` | A7/A5/K7/R7 V3、G7（`A8A5:2255`）/ G3 / A7e / 钛度 TSG809、G7 Max、A7X/AX5 V2 反码鼠标、G75/G87/K87/G98 键盘、X9 / V9 / R9 耳机 |
+| **IPI / 前行者 / 瓦尔基里 / 北盈 / 容源 / SONiX** | `bytech_mouse` / `bytech_8k` / `mchose_legacy` / `hid_feature` / `hid_query` | IPI 浮光/PIAO（`372E:1014`）、前行者 S9 Pro、瓦尔基里 VK M1–M5、狼蛛 HERO 68 / F87 / F99 Pro、容源键鼠、SONiX 方案键盘（RK / 狼蛛 / 黑爵 / WOB / PMO / WEIKAV）、灵豹 K98 |
 | **RAWM / SADES** | `rawm` | RAWM / 赛德斯 2.4G 无线鼠标（Nordic ESB） |
+| **Rapoo 雷柏** | `rapoo_24g` | VT9 / VT7 / VT3 / VT0 / MT760 鼠标、V700DIY 无线键盘 |
+| **拯救者 / 黑爵 / 达摩鲨 / 达尔优 / 漫步者 / 水月雨等** | `hid_query` / `hid_feature` | 联想拯救者 M6X / Pro / 8K、黑爵 AHUB / AJ200 / AJ179 V2、达摩鲨 M3、达尔优、Akko / Rainy75、HECATE G3M PRO / G2 MAX 耳机、水月雨 GM01 Pro、西伯利亚 T7、FIFINE HT6、Lofree |
+| **飞智 / 盖世小鸡 / 北通 / LeadJoy** | `hid_query` / `gamesir_24g` / `betop_24g` / `leadjoy_zhiwan` | 飞智 Vader 4 Pro / APEX 5 / 黑武士 5 Pro / 新架构、盖世小鸡 Cyclone 2 / Super Nova、北通 2.4G、LeadJoy 天剑 Pro / Xeno Pro（`4131:830A`） |
 | **标准 USB-IF HID** | `hid_std_batt` | 按标准 HID Battery Page 上报电量的 2.4G 外设 |
 
 - **按需启用 BLE 侧信道（仅 BLE 增强版，共 3 套引擎）**：
@@ -108,6 +110,7 @@ build.bat
 - `BatteryLite.exe --demo`（可加 `--lang=en` / `--lang=zh`）：界面预览模式
 - `BatteryLite.exe --probe`：在终端打印各通道实时探测日志
 - `BatteryLite-Setup.exe --auto`：无界面命令行直接检测并更新 `devices.conf`
+- `BatteryLite-Setup.exe --auto --update-catalog`：先从云端拉取并校验最新 `catalog/protocols.conf` 再检测
 - `BatteryLite-Setup.exe --auto --dump-feedback`：强制导出全部厂商 HID 接口的只读指纹
 - `BatteryLite-Setup.exe --deep-probe`：开启跨 VID 深度试探
 

@@ -56,20 +56,24 @@ bool is_non_peripheral_device(const HidDeviceInfo& info) {
 
 bool requires_live_verify(const DeviceProtocolRule& r) {
     if (r.engine == "rawm" || r.engine == "builtin_rawm") return false;
+    if (r.vid == 0x3554 && r.pid == 0xFA09) return true; // 3554:FA09 接收器同时存在键盘(13 4A)与鼠标(08 04)
     if (r.pid != 0 || r.pid_min != 0 || r.pid_max != 0) return false;
     if (r.engine == "betop_24g" && r.usage != 0) return false;
     return r.engine == "razer" ||
+           r.engine == "razer_headset" ||
            r.engine == "hidpp20" ||
            r.engine == "asus_rog" ||
            r.engine == "steelseries_mouse" ||
            r.engine == "steelseries_headset" ||
            r.engine == "hyperx_headset" ||
            r.engine == "corsair_headset" ||
+           r.engine == "sony_inzone" ||
+           r.engine == "rapoo_24g" ||
            r.engine == "mchose_legacy" ||
            r.engine == "bytech_mouse" ||
            r.engine == "bytech_8k" ||
            r.engine == "betop_24g" ||
-           r.vid == 0x25A7 || r.vid == 0x320F;
+           r.vid == 0x25A7 || r.vid == 0x260D || r.vid == 0x320F;
 }
 
 std::vector<XInputControllerEntry> find_xinput_controllers(const std::vector<HidDeviceInfo>& all_hid) {
@@ -170,17 +174,63 @@ std::string format_report_ids(const std::vector<uint8_t>& ids) {
     return out;
 }
 
+std::string get_windows_os_label() {
+    using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOW*);
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    OSVERSIONINFOW osv{};
+    osv.dwOSVersionInfoSize = sizeof(osv);
+    if (ntdll) {
+        auto fn = reinterpret_cast<RtlGetVersionFn>(
+            reinterpret_cast<void*>(GetProcAddress(ntdll, "RtlGetVersion")));
+        if (fn && fn(&osv) == 0 && osv.dwMajorVersion > 0) {
+            const char* name = (osv.dwMajorVersion == 10 && osv.dwBuildNumber >= 22000)
+                ? "Windows 11"
+                : ((osv.dwMajorVersion == 10) ? "Windows 10" : "Windows");
+            char buf[64]{};
+            std::snprintf(buf, sizeof(buf), "%s (Build %lu) %s",
+                          name, static_cast<unsigned long>(osv.dwBuildNumber),
+                          (sizeof(void*) == 8) ? "x64" : "x86");
+            return buf;
+        }
+    }
+    return (sizeof(void*) == 8) ? "Windows x64" : "Windows x86";
+}
+
 std::string build_developer_feedback_report(const std::vector<HidDeviceInfo>& unknown_hid,
                                             const std::vector<XInputControllerEntry>& unresolved_xinput,
+                                            const SetupScanResult& scan_res,
                                             bool deep_probe) {
     if (unknown_hid.empty() && unresolved_xinput.empty()) return {};
 
     std::string out;
-    out.reserve(1024);
+    out.reserve(1536);
     char line[256]{};
     out += "----- BEGIN BATTERYLITE DEVICE REPORT -----\n";
+    std::snprintf(line, sizeof(line), "App: BatteryLite-Setup v%s (%s)\n",
+                  kAppVersion, scan_res.ble_edition ? "BLE" : "Standard");
+    out += line;
+    out += "OS: " + get_windows_os_label() + "\n";
+    std::snprintf(line, sizeof(line), "Catalog: %zu rules (embedded=%zu, external=%zu)\n",
+                  scan_res.catalog_rule_count,
+                  scan_res.embedded_rule_count,
+                  scan_res.external_rule_count);
+    out += line;
     out += "ProbeMode: ";
     out += deep_probe ? "deep (--deep-probe)\n" : "strict (default safe whitelist)\n";
+    out += "Privacy: local only, no username / path / serial included\n";
+
+    // 输出已命中 2.4G 设备的状态摘要，方便排查“命中规则但读电失败/离线”问题
+    for (const auto& item : scan_res.supported_items) {
+        if (item.connection != ConnectionType::Wireless24G || item.vid_pid.empty()) continue;
+        std::string status = item.online
+            ? (item.percent.has_value()
+                ? ("ok(" + std::to_string(*item.percent) + "%" + (item.charging ? ",chg" : "") + ")")
+                : (item.charging ? "ok(chg)" : "ok"))
+            : "offline";
+        out += "[Matched] VID:PID=" + item.vid_pid
+            + " Engine=" + (item.engine.empty() ? "-" : item.engine)
+            + " Status=" + status + "\n";
+    }
 
     for (const auto& u : unknown_hid) {
         auto fp = inspect_hid_report_fingerprint(u.path);
@@ -224,7 +274,7 @@ std::string build_developer_feedback_report(const std::vector<HidDeviceInfo>& un
         std::snprintf(line, sizeof(line),
                       "[device]\nid = custom:%04x:%04x\nname = %s\nkind = mouse\n"
                       "vid = %04X\npid = %04X\nusage_page = %04X\nusage = %04X\n"
-                      "engine = hid_query\ntx = 08 04\nmatch_offset = 1\nmatch_value = 04\nbat_offset = 6\n",
+                      "engine = hid_query\ntx_hex = 08 04\nmatch_offset = 1\nmatch_value = 04\nbat_offset = 6\n",
                       first.vid, first.pid, prod.c_str(),
                       first.vid, first.pid, first.usage_page, first.usage);
         out += line;
@@ -294,6 +344,8 @@ SetupScanResult run_setup_scan(bool deep_probe,
     auto embedded_rules = load_protocol_rules_from_string(kEmbeddedCatalogConf);
     auto external_rules = load_protocol_rules(catalog_path);
     auto catalog_rules = merge_protocol_rules(embedded_rules, external_rules);
+    res.embedded_rule_count = embedded_rules.size();
+    res.external_rule_count = external_rules.size();
     res.catalog_rule_count = catalog_rules.size();
 
     auto all_hid = HidDevice::enumerate(0, 0);
@@ -627,7 +679,7 @@ SetupScanResult run_setup_scan(bool deep_probe,
             if (seen_dump.insert(ikey).second) fb_hid.push_back(h);
         }
     }
-    res.feedback_report = build_developer_feedback_report(fb_hid, res.unresolved_xinput, deep_probe);
+    res.feedback_report = build_developer_feedback_report(fb_hid, res.unresolved_xinput, res, deep_probe);
 
     // 4. 保存配置并通知运行中的 BatteryLite
     save_and_notify_setup_config(res, zh);

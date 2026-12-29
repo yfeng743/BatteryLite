@@ -12,8 +12,10 @@ namespace {
 
 constexpr const wchar_t* kSetupWndClass = L"BatteryLiteSetupGuiWnd";
 constexpr UINT kMsgScanDone             = WM_APP + 60;
+constexpr UINT kMsgUpdateDone           = WM_APP + 61;
 constexpr UINT_PTR kTimerSpinner        = 1;
 constexpr UINT_PTR kTimerCopyFlash      = 2;
+constexpr UINT_PTR kTimerUpdateNotice   = 3;
 
 constexpr float kShadowPad = 12.0f;
 constexpr float kHeaderH   = 68.0f;
@@ -64,10 +66,12 @@ std::vector<std::wstring> extract_display_feedback_lines(const std::string& repo
         size_t nl = report.find('\n', pos);
         std::string ln = (nl == std::string::npos) ? report.substr(pos) : report.substr(pos, nl - pos);
         if (!ln.empty() && ln.back() == '\r') ln.pop_back();
-        // 省略 BEGIN/END 围栏与底部注释模板行，让预览盒聚焦设备硬件关键行（复制按钮仍复制完整报告）
+        // 省略 BEGIN/END 围栏与隐私/底部注释模板行，让预览盒聚焦版本+硬件关键行（复制按钮仍复制完整报告）
         if (!ln.empty() &&
             ln.find("----- ") != 0 &&
-            ln.find("ProbeMode:") != 0) {
+            ln.find("ProbeMode:") != 0 &&
+            ln.find("Privacy:") != 0 &&
+            ln.find("OS:") != 0) {
             if (ln.find("# Ready-to-edit") == 0) break;
             lines.push_back(utf8_to_wide(ln));
         }
@@ -101,6 +105,7 @@ SetupWindow::SetupWindow(HINSTANCE hinst, bool initial_deep_probe, bool dump_fee
 SetupWindow::~SetupWindow() {
     closing_.store(true);
     stop_scan_thread();
+    stop_update_thread();
     ui_font_.reset();
     mono_font_.reset();
 }
@@ -113,6 +118,14 @@ void SetupWindow::stop_scan_thread() {
     }
 }
 
+void SetupWindow::stop_update_thread() {
+    if (update_thread_) {
+        WaitForSingleObject(update_thread_, INFINITE);
+        CloseHandle(update_thread_);
+        update_thread_ = nullptr;
+    }
+}
+
 namespace {
 struct ScanThreadArgs {
     SetupWindow* self = nullptr;
@@ -121,7 +134,48 @@ struct ScanThreadArgs {
     bool zh = true;
     HWND target_hwnd = nullptr;
 };
+struct UpdateThreadArgs {
+    SetupWindow* self = nullptr;
+    bool zh = true;
+    HWND target_hwnd = nullptr;
+};
 } // namespace
+
+DWORD WINAPI SetupWindow::update_thread_entry(LPVOID param) {
+    std::unique_ptr<UpdateThreadArgs> args(static_cast<UpdateThreadArgs*>(param));
+    SetupWindow* self = args->self;
+    auto result = std::make_unique<CatalogUpdateResult>(download_and_validate_catalog(args->zh));
+    {
+        WinLockGuard lk(self->scan_mtx_);
+        self->completed_update_ = std::move(result);
+    }
+    self->updating_catalog_.store(false);
+    if (!self->closing_.load() && args->target_hwnd && IsWindow(args->target_hwnd)) {
+        PostMessageW(args->target_hwnd, kMsgUpdateDone, 0, 0);
+    }
+    return 0;
+}
+
+void SetupWindow::start_async_catalog_update() {
+    if (scanning_.load() || updating_catalog_.load()) return;
+    stop_update_thread();
+
+    updating_catalog_.store(true);
+    update_notice_until_ = 0;
+    update_notice_text_.clear();
+    spin_start_tick_ = GetTickCount();
+    if (hwnd_) {
+        SetTimer(hwnd_, kTimerSpinner, 33, nullptr);
+        render_layered(false);
+    }
+
+    auto* args = new UpdateThreadArgs{this, zh_, hwnd_};
+    update_thread_ = CreateThread(nullptr, 0, &SetupWindow::update_thread_entry, args, 0, nullptr);
+    if (!update_thread_) {
+        delete args;
+        updating_catalog_.store(false);
+    }
+}
 
 DWORD WINAPI SetupWindow::scan_thread_entry(LPVOID param) {
     std::unique_ptr<ScanThreadArgs> args(static_cast<ScanThreadArgs*>(param));
@@ -170,7 +224,7 @@ void SetupWindow::compute_window_metrics() {
     GetMonitorInfoW(mon, &mi);
     float work_h_dip = static_cast<float>(mi.rcWork.bottom - mi.rcWork.top) / dpi_scale_;
 
-    win_w_dip_ = 616.0f;
+    win_w_dip_ = 648.0f;
     float desired_h = kHeaderH + measure_content_height_dip() + kFooterH + 14.0f;
     float max_h = std::min(680.0f, std::max(380.0f, work_h_dip - 48.0f));
     win_h_dip_ = std::clamp(desired_h, 390.0f, max_h);
@@ -486,7 +540,8 @@ void SetupWindow::render_layered(bool reposition) {
         Gdiplus::Pen larc(p.ring_green, 3.2f);
         larc.SetStartCap(Gdiplus::LineCapRound);
         larc.SetEndCap(Gdiplus::LineCapRound);
-        if (scanning_.load()) {
+        const bool busy = scanning_.load() || updating_catalog_.load();
+        if (busy) {
             float sec = static_cast<float>(GetTickCount() - spin_start_tick_) / 1000.0f;
             g.DrawArc(&larc, lx, ly, ld, ld, std::fmod(sec * 300.0f, 360.0f) - 90.0f, 125.0f);
         } else {
@@ -498,13 +553,20 @@ void SetupWindow::render_layered(bool reposition) {
 #else
         std::wstring title = zh_ ? L"BatteryLite 设备检测与协议定制" : L"BatteryLite Device Setup";
 #endif
-        draw_text(g, title, false, 15.8f, Gdiplus::FontStyleBold,
-                  Gdiplus::RectF(kPadX + 34.0f, 15.0f, 310.0f, 22.0f),
+        draw_text(g, title, false, 15.2f, Gdiplus::FontStyleBold,
+                  Gdiplus::RectF(kPadX + 34.0f, 15.0f, 294.0f, 22.0f),
                   Gdiplus::StringAlignmentNear, p.text_primary);
 
         std::wstring sub;
-        if (scanning_.load()) {
+        Gdiplus::Color sub_col = deep_probe_ ? p.ring_amber : p.text_secondary;
+        if (updating_catalog_.load()) {
+            sub = zh_ ? L"正在从云端同步并校验最新社区协议库..." : L"Downloading and validating latest catalog...";
+            sub_col = blue_fg;
+        } else if (scanning_.load()) {
             sub = zh_ ? L"正在扫描本机蓝牙、2.4G HID 与手柄通道..." : L"Scanning Bluetooth, 2.4G HID & gamepads...";
+        } else if (update_notice_until_ != 0 && GetTickCount() < update_notice_until_ && !update_notice_text_.empty()) {
+            sub = update_notice_text_;
+            sub_col = update_notice_ok_ ? p.ring_green : p.ring_amber;
         } else {
             sub = zh_
                 ? (L"已加载 " + std::to_wstring(res_.catalog_rule_count) + L" 条社区规则 · " +
@@ -512,20 +574,27 @@ void SetupWindow::render_layered(bool reposition) {
                 : (std::to_wstring(res_.catalog_rule_count) + L" catalog rules · " +
                    (deep_probe_ ? L"Deep probe mode" : L"Strict safe whitelist"));
         }
-        draw_text(g, sub, false, 11.4f, Gdiplus::FontStyleRegular,
-                  Gdiplus::RectF(kPadX + 34.0f, 38.0f, 320.0f, 16.0f),
-                  Gdiplus::StringAlignmentNear, deep_probe_ ? p.ring_amber : p.text_secondary);
+        draw_text(g, sub, false, 11.2f, Gdiplus::FontStyleRegular,
+                  Gdiplus::RectF(kPadX + 34.0f, 38.0f, 298.0f, 16.0f),
+                  Gdiplus::StringAlignmentNear, sub_col);
 
         // 右上角：深度试探胶囊开关
-        float deep_w = zh_ ? 96.0f : 104.0f;
-        Gdiplus::RectF rc_deep(win_w_dip_ - 118.0f - deep_w, 20.0f, deep_w, 26.0f);
+        float deep_w = zh_ ? 92.0f : 90.0f;
+        float upd_w  = zh_ ? 76.0f : 72.0f;
+        float rsc_w  = zh_ ? 64.0f : 64.0f;
+        float x_close  = win_w_dip_ - 36.0f;
+        float x_rescan = x_close - 6.0f - rsc_w;
+        float x_update = x_rescan - 6.0f - upd_w;
+        float x_deep   = x_update - 8.0f - deep_w;
+
+        Gdiplus::RectF rc_deep(x_deep, 20.0f, deep_w, 26.0f);
         bool hov_deep = (hovered_kind_ == TargetKind::DeepToggle);
         fill_rr(g, rc_deep.X, rc_deep.Y, rc_deep.Width, rc_deep.Height, 13.0f,
                 hov_deep ? (dark ? argb(255, 0x2B2E38) : argb(255, 0xECEFF5)) : card_bg);
         draw_rr(g, rc_deep.X, rc_deep.Y, rc_deep.Width, rc_deep.Height, 13.0f,
                 deep_probe_ ? p.ring_amber : card_bd, 1.0f);
-        draw_text(g, zh_ ? L"深度试探" : L"Deep", false, 11.2f, Gdiplus::FontStyleRegular,
-                  Gdiplus::RectF(rc_deep.X + 8.0f, rc_deep.Y, rc_deep.Width - 36.0f, rc_deep.Height),
+        draw_text(g, zh_ ? L"深度试探" : L"Deep", false, 11.0f, Gdiplus::FontStyleRegular,
+                  Gdiplus::RectF(rc_deep.X + 8.0f, rc_deep.Y, rc_deep.Width - 34.0f, rc_deep.Height),
                   Gdiplus::StringAlignmentNear, deep_probe_ ? p.ring_amber : p.text_secondary);
         // 迷你开关
         float sw_x = rc_deep.X + rc_deep.Width - 28.0f;
@@ -536,17 +605,28 @@ void SetupWindow::render_layered(bool reposition) {
         g.FillEllipse(&kn, deep_probe_ ? (sw_x + 10.0f) : (sw_x + 2.0f), sw_y + 2.0f, 10.0f, 10.0f);
         targets_.push_back(HitTarget{TargetKind::DeepToggle, 0, rc_deep});
 
+        // 右上角：手动在线更新规则库按钮
+        Gdiplus::RectF rc_upd(x_update, 20.0f, upd_w, 26.0f);
+        bool hov_upd = (hovered_kind_ == TargetKind::UpdateCatalogBtn);
+        fill_rr(g, rc_upd.X, rc_upd.Y, rc_upd.Width, rc_upd.Height, 8.0f,
+                hov_upd ? (dark ? argb(255, 0x2B2E38) : argb(255, 0xE8ECF4)) : card_bg);
+        draw_rr(g, rc_upd.X, rc_upd.Y, rc_upd.Width, rc_upd.Height, 8.0f,
+                hov_upd ? blue_fg : card_bd, 1.0f);
+        draw_text(g, zh_ ? L"↓ 规则库" : L"↓ Rules", false, 11.2f, Gdiplus::FontStyleBold,
+                  rc_upd, Gdiplus::StringAlignmentCenter, busy ? p.text_offline : p.text_primary);
+        targets_.push_back(HitTarget{TargetKind::UpdateCatalogBtn, 0, rc_upd});
+
         // 右上角：重扫按钮
-        Gdiplus::RectF rc_rescan(win_w_dip_ - 110.0f, 20.0f, 68.0f, 26.0f);
+        Gdiplus::RectF rc_rescan(x_rescan, 20.0f, rsc_w, 26.0f);
         bool hov_rs = (hovered_kind_ == TargetKind::RescanBtn);
         fill_rr(g, rc_rescan.X, rc_rescan.Y, rc_rescan.Width, rc_rescan.Height, 8.0f,
                 hov_rs ? (dark ? argb(65, 0x38BDF8) : argb(44, 0x0284C7)) : blue_bg);
-        draw_text(g, zh_ ? L"↻ 重扫" : L"↻ Scan", false, 11.5f, Gdiplus::FontStyleBold,
-                  rc_rescan, Gdiplus::StringAlignmentCenter, scanning_.load() ? p.text_offline : blue_fg);
+        draw_text(g, zh_ ? L"↻ 重扫" : L"↻ Scan", false, 11.2f, Gdiplus::FontStyleBold,
+                  rc_rescan, Gdiplus::StringAlignmentCenter, busy ? p.text_offline : blue_fg);
         targets_.push_back(HitTarget{TargetKind::RescanBtn, 0, rc_rescan});
 
         // 右上角：关闭按钮
-        Gdiplus::RectF rc_close(win_w_dip_ - 36.0f, 19.0f, 26.0f, 26.0f);
+        Gdiplus::RectF rc_close(x_close, 19.0f, 26.0f, 26.0f);
         bool hov_cl = (hovered_kind_ == TargetKind::CloseBtn);
         if (hov_cl) {
             fill_rr(g, rc_close.X, rc_close.Y, rc_close.Width, rc_close.Height, 7.0f,
@@ -723,14 +803,20 @@ void SetupWindow::handle_click(const HitTarget& t) {
             break;
 
         case TargetKind::DeepToggle:
-            if (!scanning_.load()) {
+            if (!scanning_.load() && !updating_catalog_.load()) {
                 deep_probe_ = !deep_probe_;
                 start_async_scan();
             }
             break;
 
+        case TargetKind::UpdateCatalogBtn:
+            if (!scanning_.load() && !updating_catalog_.load()) {
+                start_async_catalog_update();
+            }
+            break;
+
         case TargetKind::RescanBtn:
-            if (!scanning_.load()) {
+            if (!scanning_.load() && !updating_catalog_.load()) {
                 start_async_scan();
             }
             break;
@@ -795,6 +881,7 @@ int SetupWindow::run() {
 
     closing_.store(true);
     stop_scan_thread();
+    stop_update_thread();
     return 0;
 }
 
@@ -845,7 +932,7 @@ LRESULT SetupWindow::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         case WM_TIMER:
             if (wp == kTimerSpinner) {
-                if (scanning_.load()) {
+                if (scanning_.load() || updating_catalog_.load()) {
                     render_layered(false);
                 } else {
                     KillTimer(hwnd, kTimerSpinner);
@@ -858,7 +945,44 @@ LRESULT SetupWindow::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 render_layered(false);
                 return 0;
             }
+            if (wp == kTimerUpdateNotice) {
+                KillTimer(hwnd, kTimerUpdateNotice);
+                update_notice_until_ = 0;
+                update_notice_text_.clear();
+                render_layered(false);
+                return 0;
+            }
             break;
+
+        case kMsgUpdateDone: {
+            KillTimer(hwnd, kTimerSpinner);
+            stop_update_thread();
+            std::unique_ptr<CatalogUpdateResult> upd;
+            {
+                WinLockGuard lk(scan_mtx_);
+                upd = std::move(completed_update_);
+            }
+            if (upd) {
+                update_notice_ok_ = upd->ok;
+                if (upd->ok) {
+                    update_notice_text_ = zh_
+                        ? (L"规则库已更新 (" + std::to_wstring(upd->rule_count) + L" 条 · " +
+                           utf8_to_wide(upd->source_name) + L")")
+                        : (L"Catalog updated (" + std::to_wstring(upd->rule_count) + L" rules via " +
+                           utf8_to_wide(upd->source_name) + L")");
+                    update_notice_until_ = GetTickCount() + 6500;
+                    SetTimer(hwnd, kTimerUpdateNotice, 6600, nullptr);
+                    start_async_scan();
+                    return 0;
+                } else {
+                    update_notice_text_ = upd->error_msg;
+                    update_notice_until_ = GetTickCount() + 6500;
+                    SetTimer(hwnd, kTimerUpdateNotice, 6600, nullptr);
+                }
+            }
+            render_layered(false);
+            return 0;
+        }
 
         case kMsgScanDone: {
             KillTimer(hwnd, kTimerSpinner);
@@ -977,6 +1101,7 @@ LRESULT SetupWindow::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             closing_.store(true);
             KillTimer(hwnd, kTimerSpinner);
             KillTimer(hwnd, kTimerCopyFlash);
+            KillTimer(hwnd, kTimerUpdateNotice);
             ShowWindow(hwnd, SW_HIDE);
             PostQuitMessage(0);
             return 0;

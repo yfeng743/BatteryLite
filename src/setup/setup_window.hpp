@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/win_sync.hpp"
+#include "setup/catalog_updater.hpp"
 #include "setup/setup_scanner.hpp"
 #include "ui/theme.hpp"
 
@@ -30,6 +31,7 @@ private:
         None,
         CloseBtn,
         DeepToggle,
+        UpdateCatalogBtn,
         RescanBtn,
         ConfirmPending,
         SkipPending,
@@ -45,10 +47,13 @@ private:
 
     static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     static DWORD WINAPI scan_thread_entry(LPVOID param);
+    static DWORD WINAPI update_thread_entry(LPVOID param);
     LRESULT handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 
     void start_async_scan();
     void stop_scan_thread();
+    void start_async_catalog_update();
+    void stop_update_thread();
 
     void compute_window_metrics();
     float measure_content_height_dip() const;
@@ -75,7 +80,7 @@ private:
     bool dump_feedback_ = false;
 
     float dpi_scale_ = 1.0f;
-    float win_w_dip_ = 616.0f;
+    float win_w_dip_ = 648.0f;
     float win_h_dip_ = 588.0f;
     float scroll_y_ = 0.0f;
     float max_scroll_ = 0.0f;
@@ -89,13 +94,19 @@ private:
     HCURSOR current_cursor_ = nullptr;
 
     std::atomic<bool> scanning_{false};
+    std::atomic<bool> updating_catalog_{false};
     std::atomic<bool> closing_{false};
     DWORD spin_start_tick_ = 0;
     DWORD copied_flash_until_ = 0;
+    DWORD update_notice_until_ = 0;
+    bool update_notice_ok_ = true;
+    std::wstring update_notice_text_;
 
     HANDLE scan_thread_ = nullptr;
+    HANDLE update_thread_ = nullptr;
     WinMutex scan_mtx_;
     std::unique_ptr<SetupScanResult> completed_result_;
+    std::unique_ptr<CatalogUpdateResult> completed_update_;
     SetupScanResult res_{};
 
     std::vector<HitTarget> targets_;

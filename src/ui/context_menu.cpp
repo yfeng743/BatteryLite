@@ -123,13 +123,13 @@ void ContextMenu::rebuild_rows() {
     const auto& s = i18n::tr();
     float y = kPadY;
 
-    auto push = [&](RowKind kind, IconKind icon, UINT cmd, const wchar_t* label,
+    auto push = [&](RowKind kind, IconKind icon, UINT cmd, std::wstring label,
                     bool checked = false, const wchar_t* shortcut = nullptr, bool danger = false) {
         MenuRow r;
         r.kind = kind;
         r.icon = icon;
         r.cmd = cmd;
-        r.label = label;
+        r.label = std::move(label);
         r.shortcut = shortcut;
         r.checked = checked;
         r.danger = danger;
@@ -138,7 +138,7 @@ void ContextMenu::rebuild_rows() {
                   ? kDivH
                   : ((kind == RowKind::Language || kind == RowKind::IconStyle) ? kLangRowH : kRowH);
         y += r.h;
-        rows_.push_back(r);
+        rows_.push_back(std::move(r));
     };
 
     push(RowKind::Action, IconKind::Refresh, IDM_REFRESH_NOW, s.menu_refresh_short, false, L"F5");
@@ -150,6 +150,11 @@ void ContextMenu::rebuild_rows() {
     push(RowKind::Toggle, IconKind::HoverPreview, IDM_TOGGLE_HOVER_PREVIEW, s.menu_hover_preview_short, state_.hover_preview);
     push(RowKind::Toggle, IconKind::MultiIcon, IDM_TOGGLE_MULTI_ICON, s.menu_multi_icon_short, state_.multi_icon);
     push(RowKind::Toggle, IconKind::Offline, IDM_TOGGLE_OFFLINE, s.menu_show_offline_short, state_.show_offline);
+    if (state_.hidden_count > 0) {
+        std::wstring restore_lbl = std::wstring(s.menu_restore_hidden_prefix) +
+                                   L" (" + std::to_wstring(state_.hidden_count) + L")";
+        push(RowKind::Action, IconKind::RestoreHidden, IDM_RESTORE_HIDDEN, std::move(restore_lbl));
+    }
     push(RowKind::Toggle, IconKind::ChargeAnim, IDM_TOGGLE_CHARGE_ANIM, s.menu_charge_anim_short, state_.charge_anim);
     push(RowKind::Toggle, IconKind::Startup, IDM_TOGGLE_AUTOSTART, s.menu_autostart, state_.autostart);
 
@@ -340,6 +345,12 @@ void ContextMenu::draw_icon(Gdiplus::Graphics& g, IconKind kind, float cx, float
         case IconKind::Offline: {
             g.DrawArc(&pen, cx - 5.4f, cy - 5.4f, 10.8f, 10.8f, 125.0f, 230.0f);
             g.DrawLine(&pen, cx - 4.8f, cy - 4.8f, cx + 4.8f, cy + 4.8f);
+            break;
+        }
+        case IconKind::RestoreHidden: {
+            g.DrawArc(&pen, cx - 6.0f, cy - 3.6f, 12.0f, 7.2f, 195.0f, 150.0f);
+            g.DrawArc(&pen, cx - 6.0f, cy - 3.6f, 12.0f, 7.2f, 15.0f, 150.0f);
+            g.FillEllipse(&br, cx - 2.0f, cy - 2.0f, 4.0f, 4.0f);
             break;
         }
         case IconKind::ChargeAnim: {

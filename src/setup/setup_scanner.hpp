@@ -43,6 +43,8 @@ struct SetupDeviceItem {
 
 struct SetupScanResult {
     size_t catalog_rule_count = 0;
+    size_t embedded_rule_count = 0;
+    size_t external_rule_count = 0;
     bool deep_probe = false;
     bool dump_feedback = false;
     bool ble_edition = false;

@@ -50,6 +50,7 @@ echo [2/4] Building BatteryLite-Setup.exe (Standard GUI setup wizard)...
     -Isrc ^
     src\setup_main.cpp ^
     src\core\no_demangle.cpp ^
+    src\setup\catalog_updater.cpp ^
     src\setup\setup_scanner.cpp ^
     src\setup\setup_window.cpp ^
     src\ui\theme.cpp ^
@@ -103,6 +104,7 @@ echo [4/4] Building BatteryLite-Setup-BLE.exe (BLE Side-Channel GUI setup wizard
     -Isrc ^
     src\setup_main.cpp ^
     src\core\no_demangle.cpp ^
+    src\setup\catalog_updater.cpp ^
     src\setup\setup_scanner.cpp ^
     src\setup\setup_window.cpp ^
     src\ui\theme.cpp ^

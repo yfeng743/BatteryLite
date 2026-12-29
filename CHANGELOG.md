@@ -1,5 +1,28 @@
 # Changelog
 
+## [v1.1.0] - 2026-12-29
+
+- **增强声明式通用 HID 引擎（`hid_query` / `hid_feature`）**：
+  - 新增多字节通配匹配（`match_hex`）、电量位掩码与移位（`bat_mask` / `bat_shift`）、按位取反解码（`bat_invert=1`）、16 位毫伏/千分比解析（`bat_format=u16le|u16be`、`bat_min` / `bat_max`）、在线状态字节过滤（`online_offset` / `online_value`）、充电精确值匹配（`chg_value`）、两步命令/独立查充电（`tx2_hex` / `match2_hex`）、延时与重试（`delay_ms` / `read_retries`）、内置校验和（`checksum=compx|xor|sum8|neg_sum8`），以及自动兼容 Windows 无报告号通道的前导 `0x00` 字节偏移。
+  - 今后绝大多数新增 2.4G 鼠键/耳机协议只需在 `catalog/protocols.conf` 增加声明式配置，无需改动 C++ 代码。
+- **Setup 手动在线热更新规则库与安全加固（主程序保持 100% 离线）**：
+  - `BatteryLite-Setup` 右上角新增 **「↓ 规则库」** 按钮（命令行支持 `--update-catalog`），仅在用户手动点击时通过 `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_SYSTEM32)` 严格从系统目录加载 `winhttp.dll`（杜绝 DLL 搜索路径劫持，所有 4 个 EXE 均无静态 `winhttp.dll` 导入）。
+  - 仅走 HTTPS 并显式锁死 TLS 1.2/1.3 与 `WINHTTP_OPTION_REDIRECT_POLICY_NEVER`（禁止重定向/协议降级）；优先 `jsDelivr` 镜像、失败自动回退 `GitHub Raw`。
+  - 落盘前启用严格规则沙箱校验：固定 24 个合法引擎白名单（拒绝未知引擎与远端 `ble_*`）、封堵任意 `vid=0000` 泛写、对非厂商 `UsagePage` 强制要求精确 PID、禁止高危设备写入（`4131:8008` / `24AE` Feature）、限制规则数（`50..1000`）与单包体积（`<= 65B`）、检查非符号链接/重解析点后原子替换落盘。
+- **主流外设协议库大规模扩充（69 条 → 220 条高可信规则，20 套 → 23 套按需 HID 引擎）**：
+  - **社区用户反馈直通 & 公版补全**：新增 **迈从 MCHOSE G7（`A8A5:2255`）及永嘉微 YJX-CHIP 公版家族**（含迈从 G3/A7e、钛度 TSG809 `A8A5`/`A8A4`/`3A37`）、升级 `bytech_mouse` 双帧变体兼容 **IPI 浮光/PIAO（`372E:1014`）、前行者 EWEADN S9 Pro（`372E`/`374A`/`331A`）、瓦尔基里 Valkyrie VK 系列（`374A`）**、补齐 **迈从反码 Feature 鼠标（A7X / AX5 V2 / A5 V2 Ultra）** 与 `FF04` 键盘接收器。
+  - **2.4G 手柄大补全**：新增 **飞智 Flydigi 全系 2.4G 手柄**（Vader 4 Pro `04B4`/`04B5`、APEX 5 `37D7:2501`、黑武士 5 Pro `37D7:2401`、新架构 `37D7:2502`）及 **盖世小鸡 Super Nova**。
+  - **主流电竞鼠键大补全**：新增 **卓威 ZOWIE EC-CW**、**VAXEE / ZYGEN**、**兰族 LAMZU（Maya X / Inca）**、**Ninjutso Sora V2**、**因科特 Incott（G23/G24/Zero）**、**赛洛斯 Scyrox 新 VID（`395A` V12M Ultra/V12L/V8s）**、**联想拯救者 Legion（M6X / M6X Pro / 8K）**、**黑爵 AJAZZ AHUB（60 PID 公版）**、**雷柏 Rapoo 2.4G（`rapoo_24g`，绝不触碰 Feature `0x2B`）**、**Pulsar B4**、**WLMouse / G-Wolves `0x83` Feature**、**VGN 蜻蜓 F1 V5 (`kc2`) / ryMs**、**Keychron M1–M7 / M4 / 8K**、**容源 Rongyuan 键鼠（`3151`/`374A`）**、**SONiX 方案 2.4G 键盘（RK R75 Pro / 狼蛛 / 黑爵 / WOB / PMO / WEIKAV）**、**Bytech 20B 键盘（RK / 凌豹 K98 Pro）**、**Akko / Wobkey Rainy75 / CHERRY MX 3.0S（`FF1C:0092`）** 与 **CompX 全生态**。
+  - **主流 2.4G 耳机大补全**：新增 **罗技 G PRO / PRO X / PRO X 2 / G325 / G522 / G PRO X 3 / ASTRO A20 X / G733 / G535 / G533 / G935 / Astro A50**、**雷蛇 BlackShark V3/V3 X/V2 HS/V2 Pro / Kraken V4 / Barracuda X / Nari（`razer_headset`）**、**华硕 ROG Pelta / Delta II / Cetra SpeedNova**、**赛睿 Arctis Nova 3P/5/7/Pro Wireless & Arctis 9**、**海盗船 Bragi/Slipstream（HS80/Virtuoso/VOID v2/K65 PLUS）**、**HyperX Cloud III S / Flight / Flight S / Flight 2 / Stinger 2**、**索尼 INZONE H5 / H9 II / INZONE Buds（`sony_inzone`）**、**漫步者 HECATE G2 MAX**、**水月雨 MOONDROP GM01 Pro**、**西伯利亚 T7**、**迈从 X9 / V9 / R9**、**ATK Neptune N9 V2 / VGN 周听 Pro**、**AULA A700**、**FIFINE HT6**、**ENDORFY Viro**。
+- **跨 VID 默认强指纹安全探测扩充**：
+  - 在严格限定精确 `UsagePage + Usage + 报告长度` 与强校验前提下，默认安全探测新增 6 套公版主控指纹：BY Tech Feature-03（双变体，`FF00:0001 Feat=64`）、北盈 8K CRC（`FF60:0061 20B`）、北盈 `13 4A` sum8 CRC（`FF02:0002 20B`）、C-Media `55 65`（`FF90:0001 64B`）、EVision `FF1C:0092`、永嘉微 YJX-CHIP `55 30 -> AA 30`（`FF01:0010 65B`）。
+- **反馈报告诊断信息升级**：
+  - 一键复制的设备反馈报告头部新增 **程序版本与发行版（Standard / BLE）**、**脱敏 Windows 版本号（Build）**、**内置与外置规则库条数**、**隐私脱敏声明** 及 **已命中 2.4G 设备在线状态摘要（`[Matched]`）**，显著提升社区排障效率且不含任何用户名、路径或序列号。
+- **交互与休眠体验优化**：
+  - **2.4G 设备 10 分钟休眠保活宽限期**：当 2.4G 接收器仍插在本机且此前已读到有效电量时，短时无线休眠（10 分钟内）继续保留上次电量显示，避免关闭「显示离线设备」后鼠标一休眠就从卡片消失；若拿去其他设备有线使用或关机超过 10 分钟，或直接拔掉接收器，仍会自动转为离线。
+  - **「固定在桌面」升级为桌面底层小组件（Win32 `HWND_BOTTOM`）**：固定后贴在普通窗口下方、不遮挡游戏/浏览器/视频；悬停/左键托盘图标或鼠标直接移到卡片上（约 120ms 防误触）均可临时浮到最前预览，移开后自动压回底层且不抢占焦点。
+  - **自定义隐藏 / 恢复设备**：单设备详情页新增「隐藏」按钮（持久化于注册表 `HiddenDevices`）；无论单图标还是多图标模式，隐藏全部在线设备后仍强制保留 1 个兜底灰环图标（`--`）防失联，并在空态卡片与右键菜单中提供一键恢复入口。
+
 ## [v1.0.1] - 2026-12-28
 
 - **新增外设协议支持（规则库扩充至 69 条 / 20 套按需 2.4G HID 引擎）**：

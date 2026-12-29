@@ -1,4 +1,5 @@
 #include "core/i18n.hpp"
+#include "setup/catalog_updater.hpp"
 #include "setup/setup_scanner.hpp"
 #include "setup/setup_window.hpp"
 
@@ -48,7 +49,7 @@ void attach_stdout_for_cli() {
     SetConsoleOutputCP(CP_UTF8);
 }
 
-int run_headless_cli(bool deep_probe, bool dump_feedback) {
+int run_headless_cli(bool deep_probe, bool dump_feedback, bool update_catalog) {
     attach_stdout_for_cli();
     const bool zh = bl::i18n::is_chinese();
     auto L = [&](const char* cn, const char* en) -> const char* { return zh ? cn : en; };
@@ -66,6 +67,19 @@ int run_headless_cli(bool deep_probe, bool dump_feedback) {
                                 "[--deep-probe enabled: extended cross-VID probing active]"));
     }
     std::printf("============================================================\n\n");
+
+    if (update_catalog) {
+        std::printf("%s\n", L("正在从云端同步并校验最新协议库...",
+                              "Downloading and validating latest protocol catalog..."));
+        auto upd = bl::setup::download_and_validate_catalog(zh);
+        if (upd.ok) {
+            std::printf(L("[OK] 规则库已更新（共 %zu 条，来源 %s）\n\n",
+                          "[OK] Catalog updated (%zu rules via %s)\n\n"),
+                        upd.rule_count, upd.source_name.c_str());
+        } else {
+            std::printf("[!] %s\n\n", bl::wide_to_utf8(upd.error_msg).c_str());
+        }
+    }
 
     auto res = bl::setup::run_setup_scan(deep_probe, dump_feedback, /*auto_accept_probed=*/true, zh);
 
@@ -107,6 +121,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int) {
                      (args.find(L"--cli") != std::wstring::npos);
     bool deep_probe = (args.find(L"--deep-probe") != std::wstring::npos);
     bool dump_feedback = (args.find(L"--dump-feedback") != std::wstring::npos);
+    bool update_catalog = (args.find(L"--update-catalog") != std::wstring::npos);
 
     if (args.find(L"--lang=en") != std::wstring::npos) {
         bl::i18n::set_lang_mode(bl::i18n::LangMode::EnUS);
@@ -114,8 +129,8 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int) {
         bl::i18n::set_lang_mode(bl::i18n::LangMode::ZhCN);
     }
 
-    if (auto_mode) {
-        return run_headless_cli(deep_probe, dump_feedback);
+    if (auto_mode || update_catalog) {
+        return run_headless_cli(deep_probe, dump_feedback, update_catalog);
     }
 
     enable_dpi_awareness();

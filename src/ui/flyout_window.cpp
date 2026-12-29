@@ -20,6 +20,10 @@ constexpr UINT_PTR kTimerReassertFocus    = 1;
 constexpr UINT_PTR kTimerChargingAnim     = 2;
 constexpr UINT_PTR kTimerSaveLayout       = 3;
 constexpr UINT_PTR kTimerResizeThrottle   = 4;
+constexpr UINT_PTR kTimerCardHoverPeek    = 5;
+constexpr UINT_PTR kTimerCardLeaveSink    = 6;
+constexpr DWORD kCardHoverPeekDelayMs     = 120;
+constexpr DWORD kCardLeaveSinkGraceMs     = 140;
 
 constexpr size_t kMaxCols      = 4;
 constexpr float kShadowPad     = 10.0f; // 柔和投影外边距（DIP）
@@ -168,7 +172,78 @@ void FlyoutWindow::set_charging_animation(bool enabled) {
 
 void FlyoutWindow::set_desktop_pinned(bool pinned) {
     desktop_pinned_ = pinned;
+    temp_topmost_ = false;
+    card_hover_peek_ = false;
+    card_peek_pending_ = false;
     TrayIcon::write_bool_pref(L"DesktopPin", pinned);
+    if (hwnd_ && IsWindow(hwnd_)) {
+        KillTimer(hwnd_, kTimerCardHoverPeek);
+        KillTimer(hwnd_, kTimerCardLeaveSink);
+        apply_z_order();
+    }
+}
+
+void FlyoutWindow::set_temp_topmost(bool on, bool activate) {
+    if (!hwnd_ || !IsWindow(hwnd_)) return;
+    KillTimer(hwnd_, kTimerCardHoverPeek);
+    KillTimer(hwnd_, kTimerCardLeaveSink);
+    card_peek_pending_ = false;
+    temp_topmost_ = on;
+    if (on) {
+        hover_preview_ = !activate;
+        if (activate) card_hover_peek_ = false;
+        last_show_tick_ = GetTickCount();
+        if (IsIconic(hwnd_)) ShowWindow(hwnd_, SW_RESTORE);
+        apply_z_order();
+        if (activate) {
+            ShowWindow(hwnd_, SW_SHOW);
+            SetForegroundWindow(hwnd_);
+            SetTimer(hwnd_, kTimerReassertFocus, 60, nullptr);
+        } else {
+            ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+        }
+    } else {
+        hover_preview_ = false;
+        card_hover_peek_ = false;
+        KillTimer(hwnd_, kTimerReassertFocus);
+        apply_z_order();
+    }
+}
+
+void FlyoutWindow::apply_z_order() {
+    if (!hwnd_ || !IsWindow(hwnd_)) return;
+    if (wants_bottom_layer()) {
+        if (GetWindowLongPtrW(hwnd_, GWL_EXSTYLE) & WS_EX_TOPMOST) {
+            SetWindowPos(hwnd_, HWND_NOTOPMOST, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        SetWindowPos(hwnd_, HWND_BOTTOM, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    } else {
+        SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
+void FlyoutWindow::set_hidden_device_ids(const std::vector<std::string>& ids) {
+    hidden_device_ids_ = ids;
+    if (!selected_device_id_.empty() && is_device_hidden(selected_device_id_)) {
+        selected_device_id_.clear();
+        hovered_detail_btn_ = 0;
+    }
+    if (hwnd_) {
+        sync_anim_timer();
+        render_layered(true);
+    }
+}
+
+void FlyoutWindow::set_hide_callbacks(PinCallback on_hide, ActionCallback on_restore_hidden) {
+    on_hide_ = std::move(on_hide);
+    on_restore_hidden_ = std::move(on_restore_hidden);
+}
+
+bool FlyoutWindow::is_device_hidden(const std::string& id) const {
+    return std::find(hidden_device_ids_.begin(), hidden_device_ids_.end(), id) != hidden_device_ids_.end();
 }
 
 void FlyoutWindow::load_saved_layout() {
@@ -325,6 +400,7 @@ void FlyoutWindow::set_pinned_device_id(const std::string& id) {
 std::vector<DeviceBattery> FlyoutWindow::visible_devices() const {
     std::vector<DeviceBattery> out;
     for (const auto& d : snap_.devices) {
+        if (is_device_hidden(d.id)) continue;
         if (!d.online && !show_offline_) continue;
         out.push_back(d);
     }
@@ -333,6 +409,7 @@ std::vector<DeviceBattery> FlyoutWindow::visible_devices() const {
 
 const DeviceBattery* FlyoutWindow::find_selected_device() const {
     if (selected_device_id_.empty()) return nullptr;
+    if (is_device_hidden(selected_device_id_)) return nullptr;
     for (const auto& d : snap_.devices) {
         if (d.id == selected_device_id_) return &d;
     }
@@ -369,6 +446,10 @@ Gdiplus::RectF FlyoutWindow::detail_back_rect() const {
     return Gdiplus::RectF(14.0f, 12.0f, 68.0f, 24.0f);
 }
 
+Gdiplus::RectF FlyoutWindow::detail_hide_rect() const {
+    return Gdiplus::RectF(kDetailW - 184.0f, 12.0f, 56.0f, 24.0f);
+}
+
 Gdiplus::RectF FlyoutWindow::detail_pin_rect() const {
     return Gdiplus::RectF(kDetailW - 122.0f, 12.0f, 80.0f, 24.0f);
 }
@@ -377,15 +458,28 @@ Gdiplus::RectF FlyoutWindow::detail_refresh_rect() const {
     return Gdiplus::RectF(kDetailW - 38.0f, 12.0f, 24.0f, 24.0f);
 }
 
+Gdiplus::RectF FlyoutWindow::empty_restore_rect(float cw) const {
+    const float bw = 136.0f;
+    return Gdiplus::RectF((cw - bw) * 0.5f, 58.0f, bw, 28.0f);
+}
+
 void FlyoutWindow::focus_if_visible() {
     if (hwnd_ && IsWindow(hwnd_)) {
-        SetForegroundWindow(hwnd_);
+        if (!wants_bottom_layer()) {
+            SetForegroundWindow(hwnd_);
+        }
     }
 }
 
 void FlyoutWindow::promote_from_hover_preview() {
     hover_preview_ = false;
+    card_hover_peek_ = false;
+    card_peek_pending_ = false;
     if (hwnd_ && IsWindow(hwnd_)) {
+        KillTimer(hwnd_, kTimerCardHoverPeek);
+        KillTimer(hwnd_, kTimerCardLeaveSink);
+        last_show_tick_ = GetTickCount();
+        apply_z_order();
         SetForegroundWindow(hwnd_);
     }
 }
@@ -400,12 +494,15 @@ void FlyoutWindow::show(const MonitorSnapshot& snap, bool activate) {
     selected_device_id_.clear();
     hovered_tile_ = -1;
     hovered_detail_btn_ = 0;
-    hover_preview_ = !activate;
+    hovered_empty_restore_ = false;
+    temp_topmost_ = desktop_pinned_ ? activate : false;
+    hover_preview_ = !activate && !desktop_pinned_;
     GetCursorPos(&anchor_cursor_);
 
     if (!hwnd_) {
+        DWORD ex_style = WS_EX_LAYERED | WS_EX_TOOLWINDOW | (wants_bottom_layer() ? 0 : WS_EX_TOPMOST);
         hwnd_ = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+            ex_style,
             kFlyoutClassName,
             L"BatteryLite",
             WS_POPUP | WS_CLIPSIBLINGS,
@@ -420,13 +517,17 @@ void FlyoutWindow::show(const MonitorSnapshot& snap, bool activate) {
     render_layered(false);
 
     // 安全的非阻塞前台激活（严禁使用 AttachThreadInput 绑定其他进程输入队列，避免跨线程死锁）
-    if (activate) {
+    if (wants_bottom_layer()) {
+        ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+        apply_z_order();
+    } else if (activate) {
         ShowWindow(hwnd_, SW_SHOW);
+        apply_z_order();
         SetForegroundWindow(hwnd_);
         SetTimer(hwnd_, kTimerReassertFocus, 60, nullptr);
     } else {
         ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
-        SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        apply_z_order();
     }
 }
 
@@ -440,8 +541,11 @@ void FlyoutWindow::hide() {
     KillTimer(target, kTimerChargingAnim);
     KillTimer(target, kTimerSaveLayout);
     KillTimer(target, kTimerResizeThrottle);
+    KillTimer(target, kTimerCardHoverPeek);
+    KillTimer(target, kTimerCardLeaveSink);
     hovered_tile_ = -1;
     hovered_detail_btn_ = 0;
+    hovered_empty_restore_ = false;
     hovered_grip_ = false;
     lbtn_down_ = false;
     dragging_ = false;
@@ -450,6 +554,9 @@ void FlyoutWindow::hide() {
     selected_device_id_.clear();
     tracking_mouse_ = false;
     hover_preview_ = false;
+    temp_topmost_ = false;
+    card_hover_peek_ = false;
+    card_peek_pending_ = false;
     anim_timer_active_ = false;
     current_cursor_ = nullptr;
     last_hide_tick_ = GetTickCount();
@@ -629,10 +736,25 @@ void FlyoutWindow::paint_overview(Gdiplus::Graphics& g, const ThemePalette& p,
     (void)ch;
     const auto& s = i18n::tr();
     if (devs.empty()) {
-        draw_text(g, s.card_empty_title, 13.0f, Gdiplus::FontStyleRegular,
-                  Gdiplus::RectF(16.0f, 26.0f, cw - 32.0f, 28.0f), Gdiplus::StringAlignmentCenter, p.text_primary);
-        draw_text(g, s.card_empty_hint, 11.0f, Gdiplus::FontStyleRegular,
-                  Gdiplus::RectF(16.0f, 56.0f, cw - 32.0f, 24.0f), Gdiplus::StringAlignmentCenter, p.text_secondary);
+        if (!hidden_device_ids_.empty()) {
+            std::wstring title = std::wstring(s.card_hidden_only_title) +
+                                 L" (" + std::to_wstring(hidden_device_ids_.size()) + L")";
+            draw_text(g, title, 13.0f, Gdiplus::FontStyleRegular,
+                      Gdiplus::RectF(16.0f, 22.0f, cw - 32.0f, 26.0f),
+                      Gdiplus::StringAlignmentCenter, p.text_primary);
+
+            Gdiplus::RectF r = empty_restore_rect(cw);
+            fill_rounded(g, r.X, r.Y, r.Width, r.Height, 9.0f,
+                         hovered_empty_restore_ ? p.pin_active_bg : p.tile_hover);
+            draw_text(g, s.card_hidden_only_btn, 11.5f, Gdiplus::FontStyleBold,
+                      r, Gdiplus::StringAlignmentCenter,
+                      hovered_empty_restore_ ? p.pin_active_fg : p.text_primary);
+        } else {
+            draw_text(g, s.card_empty_title, 13.0f, Gdiplus::FontStyleRegular,
+                      Gdiplus::RectF(16.0f, 26.0f, cw - 32.0f, 28.0f), Gdiplus::StringAlignmentCenter, p.text_primary);
+            draw_text(g, s.card_empty_hint, 11.0f, Gdiplus::FontStyleRegular,
+                      Gdiplus::RectF(16.0f, 56.0f, cw - 32.0f, 24.0f), Gdiplus::StringAlignmentCenter, p.text_secondary);
+        }
         return;
     }
 
@@ -665,6 +787,7 @@ void FlyoutWindow::paint_detail(Gdiplus::Graphics& g, const ThemePalette& p,
     const auto& s = i18n::tr();
     bool is_pinned = (!pinned_device_id_.empty() && pinned_device_id_ == dev.id);
     draw_pill_btn(detail_back_rect(),    s.btn_back_all, hovered_detail_btn_ == 1, false);
+    draw_pill_btn(detail_hide_rect(),    s.btn_hide_device, hovered_detail_btn_ == 4, false);
     draw_pill_btn(detail_pin_rect(),     is_pinned ? s.btn_pinned_tray : s.btn_pin_tray, hovered_detail_btn_ == 2, is_pinned);
     draw_pill_btn(detail_refresh_rect(), L"↻", hovered_detail_btn_ == 3, false);
 
@@ -862,10 +985,14 @@ LRESULT FlyoutWindow::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             KillTimer(hwnd, kTimerChargingAnim);
             KillTimer(hwnd, kTimerSaveLayout);
             KillTimer(hwnd, kTimerResizeThrottle);
+            KillTimer(hwnd, kTimerCardHoverPeek);
+            KillTimer(hwnd, kTimerCardLeaveSink);
             lbtn_down_ = false;
             dragging_ = false;
             resizing_ = false;
             resize_pending_ = false;
+            card_hover_peek_ = false;
+            card_peek_pending_ = false;
             anim_timer_active_ = false;
             return 0;
 
@@ -874,6 +1001,42 @@ LRESULT FlyoutWindow::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 KillTimer(hwnd, kTimerReassertFocus);
                 if (hwnd_ == hwnd && !menu_open_ && GetForegroundWindow() != hwnd) {
                     SetForegroundWindow(hwnd);
+                }
+                return 0;
+            }
+            if (wp == kTimerCardHoverPeek) {
+                KillTimer(hwnd, kTimerCardHoverPeek);
+                card_peek_pending_ = false;
+                if (hwnd_ == hwnd && desktop_pinned_ && !temp_topmost_ && !menu_open_ &&
+                    GetTickCount() >= suppress_card_peek_until_) {
+                    RECT wr{};
+                    POINT cur{};
+                    if (GetWindowRect(hwnd, &wr) && GetCursorPos(&cur)) {
+                        int pad_px = static_cast<int>(std::lround(kShadowPad * effective_scale()));
+                        RECT vis{wr.left + pad_px, wr.top + pad_px, wr.right - pad_px, wr.bottom - pad_px};
+                        if (PtInRect(&vis, cur)) {
+                            set_temp_topmost(true, /*activate=*/false);
+                            card_hover_peek_ = true;
+                        }
+                    }
+                }
+                return 0;
+            }
+            if (wp == kTimerCardLeaveSink) {
+                KillTimer(hwnd, kTimerCardLeaveSink);
+                if (hwnd_ == hwnd && desktop_pinned_ && temp_topmost_ && card_hover_peek_ &&
+                    !menu_open_ && !lbtn_down_ && !dragging_ && !resizing_) {
+                    RECT wr{};
+                    POINT cur{};
+                    if (GetWindowRect(hwnd, &wr) && GetCursorPos(&cur)) {
+                        int pad_px = static_cast<int>(std::lround(kShadowPad * effective_scale()));
+                        RECT vis{wr.left + pad_px, wr.top + pad_px, wr.right - pad_px, wr.bottom - pad_px};
+                        if (!PtInRect(&vis, cur)) {
+                            set_temp_topmost(false, false);
+                        }
+                    } else {
+                        set_temp_topmost(false, false);
+                    }
                 }
                 return 0;
             }
@@ -901,18 +1064,37 @@ LRESULT FlyoutWindow::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             }
             break;
 
+        case WM_WINDOWPOSCHANGING: {
+            // 固定桌面底层模式：通过正统 Win32 HWND_BOTTOM 压底，不碰 WorkerW 黑魔法，永不遮挡正常窗口
+            // 放行 HWND_NOTOPMOST，确保从临时置顶预览切回底层时能正确清除 WS_EX_TOPMOST
+            if (wants_bottom_layer() && !menu_open_) {
+                auto* wp_pos = reinterpret_cast<WINDOWPOS*>(lp);
+                if (wp_pos && !(wp_pos->flags & SWP_NOZORDER) &&
+                    wp_pos->hwndInsertAfter != HWND_NOTOPMOST) {
+                    wp_pos->hwndInsertAfter = HWND_BOTTOM;
+                }
+            }
+            return 0;
+        }
+
         case WM_ACTIVATE:
-            if (LOWORD(wp) == WA_INACTIVE && !menu_open_ && !desktop_pinned_) {
+            if (LOWORD(wp) == WA_INACTIVE && !menu_open_) {
                 if (GetTickCount() - last_show_tick_ >= 250) {
-                    // 异步投递关闭，严禁在 WM_ACTIVATE 回调栈内同步 DestroyWindow
-                    PostMessageW(hwnd, kMsgDeferredHide, 0, 0);
+                    if (!desktop_pinned_ || temp_topmost_) {
+                        // 异步投递关闭或压回底层，严禁在 WM_ACTIVATE 回调栈内同步 DestroyWindow
+                        PostMessageW(hwnd, kMsgDeferredHide, 0, 0);
+                    }
                 }
             }
             return 0;
 
         case kMsgDeferredHide:
-            if (hwnd_ == hwnd && !menu_open_ && !desktop_pinned_ && GetForegroundWindow() != hwnd) {
-                hide();
+            if (hwnd_ == hwnd && !menu_open_ && GetForegroundWindow() != hwnd) {
+                if (!desktop_pinned_) {
+                    hide();
+                } else if (temp_topmost_) {
+                    set_temp_topmost(false, false);
+                }
             }
             return 0;
 
@@ -930,7 +1112,9 @@ LRESULT FlyoutWindow::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         }
 
         case WM_LBUTTONDOWN: {
-            if (hover_preview_) {
+            if (desktop_pinned_ && !temp_topmost_) {
+                set_temp_topmost(true, /*activate=*/true);
+            } else if (hover_preview_) {
                 promote_from_hover_preview();
             }
             const float sc = effective_scale();
@@ -974,7 +1158,10 @@ LRESULT FlyoutWindow::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                     selected_device_id_.clear();
                     hovered_detail_btn_ = 0;
                     render_layered(true);
-                } else {
+                } else if (desktop_pinned_ && temp_topmost_) {
+                    suppress_card_peek_until_ = GetTickCount() + 800;
+                    set_temp_topmost(false, false);
+                } else if (!desktop_pinned_) {
                     hide();
                 }
                 return 0;
@@ -1047,7 +1234,7 @@ LRESULT FlyoutWindow::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                         custom_card_y_ = ny;
                         layout_dirty_ = true;
                         int pad_px = static_cast<int>(std::lround(kShadowPad * effective_scale()));
-                        SetWindowPos(hwnd, HWND_TOPMOST,
+                        SetWindowPos(hwnd, nullptr,
                                      custom_card_x_ - pad_px, custom_card_y_ - pad_px,
                                      0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
                     }
@@ -1065,6 +1252,28 @@ LRESULT FlyoutWindow::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             size_t cols = 1;
             compute_card_size_dip(cw, ch, cols);
 
+            // 固定桌面底层模式：鼠标直接移入二级卡片可见区域时，延迟 120ms 临时浮到顶层预览（不抢焦点）
+            const bool in_card_body = (x >= 0.0f && x <= cw && y >= 0.0f && y <= ch);
+            if (desktop_pinned_ && !menu_open_) {
+                if (card_hover_peek_) {
+                    if (in_card_body) {
+                        KillTimer(hwnd, kTimerCardLeaveSink);
+                    } else {
+                        SetTimer(hwnd, kTimerCardLeaveSink, kCardLeaveSinkGraceMs, nullptr);
+                    }
+                } else if (!temp_topmost_) {
+                    if (in_card_body) {
+                        if (!card_peek_pending_ && GetTickCount() >= suppress_card_peek_until_) {
+                            card_peek_pending_ = true;
+                            SetTimer(hwnd, kTimerCardHoverPeek, kCardHoverPeekDelayMs, nullptr);
+                        }
+                    } else if (card_peek_pending_) {
+                        KillTimer(hwnd, kTimerCardHoverPeek);
+                        card_peek_pending_ = false;
+                    }
+                }
+            }
+
             bool ng = pt_in(x, y, resize_grip_rect(cw, ch));
             if (ng != hovered_grip_) {
                 hovered_grip_ = ng;
@@ -1080,6 +1289,7 @@ LRESULT FlyoutWindow::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 if (pt_in(x, y, detail_back_rect())) nb = 1;
                 else if (pt_in(x, y, detail_pin_rect())) nb = 2;
                 else if (pt_in(x, y, detail_refresh_rect())) nb = 3;
+                else if (pt_in(x, y, detail_hide_rect())) nb = 4;
                 if (nb != hovered_detail_btn_) {
                     hovered_detail_btn_ = nb;
                     render_layered(true);
@@ -1089,6 +1299,19 @@ LRESULT FlyoutWindow::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             }
 
             auto devs = visible_devices();
+            if (devs.empty()) {
+                bool hr = !hidden_device_ids_.empty() && pt_in(x, y, empty_restore_rect(cw));
+                if (hr != hovered_empty_restore_) {
+                    hovered_empty_restore_ = hr;
+                    render_layered(true);
+                }
+                update_cursor(hr ? IDC_HAND : IDC_ARROW);
+                return 0;
+            }
+            if (hovered_empty_restore_) {
+                hovered_empty_restore_ = false;
+                render_layered(true);
+            }
             float grid_w = static_cast<float>(cols) * kTileW + static_cast<float>(cols - 1) * kGapX;
             float start_x = (cw - grid_w) * 0.5f;
 
@@ -1139,6 +1362,14 @@ LRESULT FlyoutWindow::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                     hovered_tile_ = -1;
                     sync_anim_timer();
                     render_layered(true);
+                } else if (pt_in(x, y, detail_hide_rect())) {
+                    std::string hide_id = sel->id;
+                    selected_device_id_.clear();
+                    hovered_detail_btn_ = 0;
+                    hovered_tile_ = -1;
+                    if (on_hide_) on_hide_(hide_id);
+                    sync_anim_timer();
+                    render_layered(true);
                 } else if (pt_in(x, y, detail_pin_rect())) {
                     std::string next_pin = (pinned_device_id_ == sel->id) ? std::string{} : sel->id;
                     pinned_device_id_ = next_pin;
@@ -1154,6 +1385,14 @@ LRESULT FlyoutWindow::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             float cw = 0.0f, ch = 0.0f;
             size_t cols = 1;
             compute_card_size_dip(cw, ch, cols);
+
+            if (devs.empty()) {
+                if (!hidden_device_ids_.empty() && pt_in(x, y, empty_restore_rect(cw))) {
+                    hovered_empty_restore_ = false;
+                    if (on_restore_hidden_) on_restore_hidden_();
+                }
+                return 0;
+            }
 
             float grid_w = static_cast<float>(cols) * kTileW + static_cast<float>(cols - 1) * kGapX;
             float start_x = (cw - grid_w) * 0.5f;
@@ -1177,10 +1416,19 @@ LRESULT FlyoutWindow::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
 
         case WM_MOUSELEAVE:
             tracking_mouse_ = false;
-            if (hovered_tile_ != -1 || hovered_detail_btn_ != 0 || hovered_grip_) {
+            if (card_peek_pending_) {
+                KillTimer(hwnd, kTimerCardHoverPeek);
+                card_peek_pending_ = false;
+            }
+            if (desktop_pinned_ && temp_topmost_ && card_hover_peek_ &&
+                !menu_open_ && !lbtn_down_ && !dragging_ && !resizing_) {
+                SetTimer(hwnd, kTimerCardLeaveSink, kCardLeaveSinkGraceMs, nullptr);
+            }
+            if (hovered_tile_ != -1 || hovered_detail_btn_ != 0 || hovered_grip_ || hovered_empty_restore_) {
                 hovered_tile_ = -1;
                 hovered_detail_btn_ = 0;
                 hovered_grip_ = false;
+                hovered_empty_restore_ = false;
                 render_layered(true);
             }
             return 0;
