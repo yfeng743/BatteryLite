@@ -31,6 +31,7 @@ struct BleSideChannelMatch {
     int16_t rssi = -100;
     uint8_t percent = 0;
     bool charging = false;
+    bool live_battery = true; // false = 已确认本机蓝牙连接，暂未收到首帧广播（仍可自动建规）
 };
 #endif
 

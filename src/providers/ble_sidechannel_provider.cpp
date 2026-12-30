@@ -3,6 +3,7 @@
 #include "providers/xinput_provider.hpp"
 
 #include <windows.h>
+#include <bluetoothapis.h>
 #include <devpropdef.h>
 #include <setupapi.h>
 #include <inspectable.h>
@@ -17,6 +18,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace bl::providers {
@@ -1027,26 +1029,131 @@ uint16_t apple_model_be_to_pnp_pid(uint16_t model_be) {
     return static_cast<uint16_t>((model_be >> 8) | ((model_be & 0xFFu) << 8));
 }
 
-// 查询当前已连接至本机 Windows 的 Apple 蓝牙音频设备 PnP PID（_VID&0001004C_PID&20xx），
-// 用于过滤邻居未配对/未连接的 AirPods/Beats 广播（纯 SetupAPI 只读，不碰 WinRT 蓝牙链接）
-std::unordered_set<uint16_t> query_connected_apple_pnp_pids() {
-    std::unordered_set<uint16_t> pids;
+struct ConnectedAppleState {
+    // key = PnP PID（如 0x2006 = Beats Solo 3），val = 友好名称（UTF-8）
+    std::unordered_map<uint16_t, std::string> pids;
+    // 若某台已连接蓝牙设备名为 Beats/AirPods/Powerbeats 但 Windows 未暴露 PnP PID，仍允许匹配广播
+    bool has_generic_apple_audio = false;
+};
+
+// 查询当前已连接至本机 Windows 的 Apple / Beats 蓝牙音频设备：
+// 关键：Windows 把 IsConnected 挂在父节点 BTHENUM\DEV_<MAC>，把 VID&...004C_PID&20xx 挂在子 Profile 节点，
+// 因此必须按 ContainerId 聚合全容器节点，并用全部蓝牙 Radio 的实时 fConnected 校准！
+ConnectedAppleState query_connected_apple_devices() {
+    ConnectedAppleState state;
+
     constexpr DEVPROPKEY kPkeyConnected = {
         {0x83DA6326, 0x97A6, 0x4088, {0x94, 0x53, 0xA1, 0x92, 0x3F, 0x57, 0x3B, 0x29}}, 15};
+    constexpr DEVPROPKEY kPkeyContainerId = {
+        {0x8C7ED206, 0x3F8A, 0x4827, {0xB3, 0xAB, 0xAE, 0x9E, 0x1F, 0xAE, 0xFC, 0x6C}}, 2};
+    constexpr DEVPROPKEY kPkeyFriendlyName = {
+        {0xA45C254E, 0xDF1C, 0x4EFD, {0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0}}, 14};
 
-    auto parse_hex4 = [](const char* s, uint16_t& out) -> bool {
-        uint16_t v = 0;
-        for (int i = 0; i < 4; ++i) {
+    auto parse_hex_n = [](const char* s, size_t n, uint32_t& out) -> bool {
+        uint32_t v = 0;
+        for (size_t i = 0; i < n; ++i) {
             char c = s[i];
-            uint16_t d = 0;
-            if (c >= '0' && c <= '9') d = static_cast<uint16_t>(c - '0');
-            else if (c >= 'A' && c <= 'F') d = static_cast<uint16_t>(c - 'A' + 10);
-            else if (c >= 'a' && c <= 'f') d = static_cast<uint16_t>(c - 'a' + 10);
+            uint32_t d = 0;
+            if (c >= '0' && c <= '9') d = static_cast<uint32_t>(c - '0');
+            else if (c >= 'A' && c <= 'F') d = static_cast<uint32_t>(c - 'A' + 10);
+            else if (c >= 'a' && c <= 'f') d = static_cast<uint32_t>(c - 'a' + 10);
             else return false;
-            v = static_cast<uint16_t>((v << 4) | d);
+            v = (v << 4) | d;
         }
         out = v;
         return true;
+    };
+
+    auto to_upper = [](std::string s) {
+        for (char& ch : s) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+        return s;
+    };
+
+    auto looks_like_apple_audio_name = [&](const std::string& name) -> bool {
+        std::string u = to_upper(name);
+        return u.find("BEATS") != std::string::npos ||
+               u.find("AIRPODS") != std::string::npos ||
+               u.find("POWERBEATS") != std::string::npos;
+    };
+
+    // 1. 收集全部蓝牙 Radio 的实时连接状态（MAC -> {connected, name}）
+    struct RadioRec { bool connected = false; std::string name; };
+    std::unordered_map<std::string, RadioRec> radio_by_mac;
+    {
+        std::vector<HANDLE> radios;
+        HANDLE hr = nullptr;
+        BLUETOOTH_FIND_RADIO_PARAMS rp{sizeof(BLUETOOTH_FIND_RADIO_PARAMS)};
+        HBLUETOOTH_RADIO_FIND rf = BluetoothFindFirstRadio(&rp, &hr);
+        if (rf) {
+            do {
+                if (hr) radios.push_back(hr);
+                hr = nullptr;
+            } while (BluetoothFindNextRadio(rf, &hr));
+            BluetoothFindRadioClose(rf);
+        }
+        if (radios.empty()) radios.push_back(nullptr);
+
+        for (HANDLE hrad : radios) {
+            BLUETOOTH_DEVICE_SEARCH_PARAMS sp{};
+            sp.dwSize = sizeof(sp);
+            sp.fReturnAuthenticated = TRUE;
+            sp.fReturnRemembered = TRUE;
+            sp.fReturnConnected = TRUE;
+            sp.hRadio = hrad;
+            BLUETOOTH_DEVICE_INFO btdi{};
+            btdi.dwSize = sizeof(btdi);
+            HBLUETOOTH_DEVICE_FIND hf = BluetoothFindFirstDevice(&sp, &btdi);
+            if (hf) {
+                do {
+                    BluetoothGetDeviceInfo(hrad, &btdi);
+                    char mbuf[16]{};
+                    std::snprintf(mbuf, sizeof(mbuf), "%02X%02X%02X%02X%02X%02X",
+                                  btdi.Address.rgBytes[5], btdi.Address.rgBytes[4], btdi.Address.rgBytes[3],
+                                  btdi.Address.rgBytes[2], btdi.Address.rgBytes[1], btdi.Address.rgBytes[0]);
+                    auto& rec = radio_by_mac[mbuf];
+                    if (btdi.fConnected != FALSE) rec.connected = true;
+                    if (rec.name.empty() && btdi.szName[0]) rec.name = wide_to_utf8(btdi.szName);
+                } while (BluetoothFindNextDevice(hf, &btdi));
+                BluetoothFindDeviceClose(hf);
+            }
+            if (hrad) CloseHandle(hrad);
+        }
+    }
+
+    // 2. 扫描 BTHENUM / BTHLE 并按 ContainerId 合并连接态、MAC、名称与 Apple VID/PID
+    struct ContainerRec {
+        bool connected = false;
+        bool apple_vid = false;
+        uint16_t pid = 0;
+        std::string mac;
+        std::string name;
+    };
+    std::unordered_map<std::string, ContainerRec> containers;
+
+    auto extract_mac = [](const std::string& upper_inst) -> std::string {
+        auto is_h12 = [&](size_t pos) {
+            if (pos + 12 > upper_inst.size()) return false;
+            for (size_t i = 0; i < 12; ++i) {
+                char c = upper_inst[pos + i];
+                if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'))) return false;
+            }
+            return true;
+        };
+        size_t dp = upper_inst.find("DEV_");
+        if (dp != std::string::npos && is_h12(dp + 4)) return upper_inst.substr(dp + 4, 12);
+        for (size_t i = upper_inst.size(); i >= 12; --i) {
+            size_t st = i - 12;
+            if (is_h12(st)) {
+                char prev = (st > 0) ? upper_inst[st - 1] : '&';
+                char next = (st + 12 < upper_inst.size()) ? upper_inst[st + 12] : '_';
+                if ((prev == '&' || prev == '_') && (next == '_' || next == '\\' || next == '\0')) {
+                    std::string cand = upper_inst.substr(st, 12);
+                    if (cand != "000000000000" && cand != "00805F9B34FB") return cand;
+                }
+            }
+            if (i == 12) break;
+        }
+        return {};
     };
 
     const wchar_t* enums[] = {L"BTHENUM", L"BTHLE"};
@@ -1056,36 +1163,100 @@ std::unordered_set<uint16_t> query_connected_apple_pnp_pids() {
         SP_DEVINFO_DATA dev_data{};
         dev_data.cbSize = sizeof(dev_data);
         for (DWORD idx = 0; SetupDiEnumDeviceInfo(dev_info, idx, &dev_data); ++idx) {
-            DEVPROPTYPE type = 0;
-            DEVPROP_BOOLEAN conn = 0;
-            DWORD needed = 0;
-            if (!SetupDiGetDevicePropertyW(dev_info, &dev_data, &kPkeyConnected, &type,
-                                           reinterpret_cast<PBYTE>(&conn), sizeof(conn), &needed, 0) ||
-                type != DEVPROP_TYPE_BOOLEAN || conn == 0) {
+            DEVPROPTYPE ctype = 0;
+            GUID cid{};
+            DWORD cneed = 0;
+            if (!SetupDiGetDevicePropertyW(dev_info, &dev_data, &kPkeyContainerId, &ctype,
+                                           reinterpret_cast<PBYTE>(&cid), sizeof(cid), &cneed, 0) ||
+                ctype != DEVPROP_TYPE_GUID) {
                 continue;
             }
+            char cbuf[48]{};
+            std::snprintf(cbuf, sizeof(cbuf), "%08lx-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+                          cid.Data1, cid.Data2, cid.Data3,
+                          cid.Data4[0], cid.Data4[1], cid.Data4[2], cid.Data4[3],
+                          cid.Data4[4], cid.Data4[5], cid.Data4[6], cid.Data4[7]);
+            auto& cr = containers[cbuf];
+
+            DEVPROPTYPE btype = 0;
+            BYTE bval[4]{};
+            DWORD bneed = 0;
+            if (SetupDiGetDevicePropertyW(dev_info, &dev_data, &kPkeyConnected, &btype,
+                                          bval, sizeof(bval), &bneed, 0) && bneed >= 1) {
+                if ((btype == DEVPROP_TYPE_BOOLEAN && bval[0] != 0) ||
+                    (btype == DEVPROP_TYPE_UINT32 && (bval[0] | bval[1] | bval[2] | bval[3]) != 0)) {
+                    cr.connected = true;
+                }
+            }
+
             wchar_t inst_w[256]{};
             if (!SetupDiGetDeviceInstanceIdW(dev_info, &dev_data, inst_w, 256, nullptr)) continue;
-            std::string inst = wide_to_utf8(inst_w);
-            for (char& ch : inst) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
-            size_t vp = inst.find("VID&0001004C_PID&");
-            size_t pid_off = 0;
+            std::string inst = to_upper(wide_to_utf8(inst_w));
+
+            if (cr.mac.empty()) cr.mac = extract_mac(inst);
+
+            // 解析任意 8 位 (如 0001004C / 0002004C) 或 4 位 (004C) Apple VID 与 PID
+            size_t vp = inst.find("VID&");
             if (vp != std::string::npos) {
-                pid_off = vp + 17;
-            } else {
-                vp = inst.find("VID&004C_PID&");
-                if (vp != std::string::npos) pid_off = vp + 13;
+                uint32_t raw_vid = 0;
+                bool vid_ok = false;
+                if (vp + 12 <= inst.size() && parse_hex_n(inst.data() + vp + 4, 8, raw_vid)) {
+                    vid_ok = true;
+                } else if (vp + 8 <= inst.size() && parse_hex_n(inst.data() + vp + 4, 4, raw_vid)) {
+                    vid_ok = true;
+                }
+                if (vid_ok && (raw_vid & 0xFFFFu) == 0x004Cu) {
+                    cr.apple_vid = true;
+                    size_t pp = inst.find("PID&", vp);
+                    uint32_t raw_pid = 0;
+                    if (pp != std::string::npos && pp + 8 <= inst.size() &&
+                        parse_hex_n(inst.data() + pp + 4, 4, raw_pid)) {
+                        cr.pid = static_cast<uint16_t>(raw_pid);
+                    }
+                }
             }
-            if (pid_off > 0 && pid_off + 4 <= inst.size()) {
-                uint16_t pid = 0;
-                if (parse_hex4(inst.data() + pid_off, pid)) {
-                    pids.insert(pid);
+
+            // 从父节点 DEV_ 读取干净友好名称
+            if (inst.find("BTHENUM\\DEV_") == 0 || cr.name.empty()) {
+                DEVPROPTYPE ntype = 0;
+                wchar_t nbuf[256]{};
+                DWORD nneed = 0;
+                if (SetupDiGetDevicePropertyW(dev_info, &dev_data, &kPkeyFriendlyName, &ntype,
+                                              reinterpret_cast<PBYTE>(nbuf), sizeof(nbuf) - sizeof(wchar_t), &nneed, 0) &&
+                    ntype == DEVPROP_TYPE_STRING && nbuf[0]) {
+                    if (inst.find("BTHENUM\\DEV_") == 0 || cr.name.empty()) {
+                        cr.name = wide_to_utf8(nbuf);
+                    }
                 }
             }
         }
         SetupDiDestroyDeviceInfoList(dev_info);
     }
-    return pids;
+
+    // 3. 融合 Radio 连接态并筛选已连接的 Apple / Beats 音频设备
+    for (auto& [_, cr] : containers) {
+        if (!cr.mac.empty()) {
+            auto it = radio_by_mac.find(cr.mac);
+            if (it != radio_by_mac.end()) {
+                if (it->second.connected) cr.connected = true;
+                if (!it->second.name.empty()) cr.name = it->second.name;
+            }
+        }
+        if (!cr.connected) continue;
+        const bool apple_audio_pid = cr.apple_vid && (((cr.pid & 0xFF00u) == 0x2000u) || cr.pid == 0x2600u);
+        if (apple_audio_pid) {
+            state.pids[cr.pid] = cr.name;
+        } else if (looks_like_apple_audio_name(cr.name)) {
+            state.has_generic_apple_audio = true;
+        }
+    }
+    // 兜底：若 Radio 报告某 Beats/AirPods 已连接但尚未出现在 BTHENUM 容器
+    for (const auto& [_, rr] : radio_by_mac) {
+        if (rr.connected && looks_like_apple_audio_name(rr.name)) {
+            state.has_generic_apple_audio = true;
+        }
+    }
+    return state;
 }
 
 struct AppleContinuityReading {
@@ -1130,10 +1301,13 @@ AppleContinuityReading parse_apple_continuity_payload(const std::vector<uint8_t>
                 const uint8_t high = (body[4] >> 4) & 0x0Fu;
                 uint8_t band = 0xFFu;
                 bool chg = false;
-                if (low >= 1u && low <= 10u) {
+                if (low == 0u && high >= 1u && high <= 10u) {
+                    band = high;
+                    chg = (body[5] & 0x20u) != 0;
+                } else if (low <= 10u) {
                     band = low;
                     chg = (body[5] & 0x10u) != 0;
-                } else if (high >= 1u && high <= 10u) {
+                } else if (high <= 10u) {
                     band = high;
                     chg = (body[5] & 0x20u) != 0;
                 } else {
@@ -1487,8 +1661,8 @@ public:
                 }
             }
 
-            // 同步解析近距离 Apple Continuity (0x004C) 音频设备广播（Beats Solo 3 / AirPods 等）
-            if (rssi >= -68) {
+            // 同步解析 Apple Continuity (0x004C) 音频设备广播（已由本机连接容器门控过滤邻居设备，放宽至 -90 dBm）
+            if (rssi >= -90) {
                 ComPtr<IVectorViewAbi<IBluetoothLEManufacturerDataAbi*>> mfr_list;
                 if (SUCCEEDED(adv->GetManufacturerDataByCompanyId(0x004Cu, mfr_list.put())) && mfr_list) {
                     UINT32 cnt = 0;
@@ -1709,21 +1883,46 @@ std::vector<BleSideChannelMatch> scan_ble_sidechannel_gamepads(uint32_t scan_ms,
         }
     }
 
-    auto connected_apple = query_connected_apple_pnp_pids();
+    auto connected_apple = query_connected_apple_devices();
     auto apple_cands = collector->apple_snapshot();
+    std::unordered_set<uint16_t> matched_models;
     for (const auto& a : apple_cands) {
         if (!a.valid || !a.name) continue;
-        // 仅收录已连接本机 Windows 蓝牙的 Apple 耳机，杜绝扫入邻居设备
-        if (!connected_apple.contains(apple_model_be_to_pnp_pid(a.model_be))) continue;
+        const uint16_t pnp_pid = apple_model_be_to_pnp_pid(a.model_be);
+        auto it_pnp = connected_apple.pids.find(pnp_pid);
+        // 仅收录已连接本机 Windows 蓝牙的 Apple / Beats 耳机，杜绝扫入邻居设备
+        if (it_pnp == connected_apple.pids.end() && !connected_apple.has_generic_apple_audio) continue;
+        matched_models.insert(a.model_be);
         BleSideChannelMatch m;
         m.engine = "ble_apple";
         m.ble_addr = 0;
         m.model_id = a.model_be;
         m.kind = DeviceKind::Headset;
-        m.name = a.name;
+        m.name = (it_pnp != connected_apple.pids.end() && !it_pnp->second.empty()) ? it_pnp->second : a.name;
         m.rssi = a.rssi;
         m.percent = a.percent;
         m.charging = a.charging;
+        m.live_battery = true;
+        matches.push_back(std::move(m));
+    }
+
+    // 若本机 Windows 蓝牙已确认连接了已知 Apple/Beats 音频设备（如 Beats Solo 3 PID 2006），
+    // 但短窗 4s 扫描内恰好未等到首帧 BLE 广播，依然自动为其建规，主程序后台将持续被动捕获电量
+    for (const auto& [pnp_pid, dev_name] : connected_apple.pids) {
+        const uint16_t model_be = apple_model_be_to_pnp_pid(pnp_pid);
+        if (matched_models.contains(model_be)) continue;
+        const AppleModelMeta* meta = find_apple_audio_model(model_be);
+        if (!meta) continue;
+        BleSideChannelMatch m;
+        m.engine = "ble_apple";
+        m.ble_addr = 0;
+        m.model_id = model_be;
+        m.kind = DeviceKind::Headset;
+        m.name = !dev_name.empty() ? dev_name : meta->name;
+        m.rssi = -80;
+        m.percent = 0;
+        m.charging = false;
+        m.live_battery = false;
         matches.push_back(std::move(m));
     }
 
@@ -1802,14 +2001,18 @@ std::vector<DeviceBattery> BleSideChannelProvider::poll(bool verbose) {
         if (r.engine == "ble_fastpair") has_fastpair_rule = true;
     }
 
-    std::unordered_set<uint16_t> connected_apple;
+    ConnectedAppleState connected_apple;
     bool any_apple_connected = false;
+    auto is_apple_rule_connected = [&](uint16_t model_be) -> bool {
+        return connected_apple.pids.contains(apple_model_be_to_pnp_pid(model_be)) ||
+               connected_apple.has_generic_apple_audio;
+    };
     if (has_apple_rule) {
-        connected_apple = query_connected_apple_pnp_pids();
+        connected_apple = query_connected_apple_devices();
         WinLockGuard lk(mtx_);
         for (const auto& r : rules) {
             if (r.engine != "ble_apple" || r.pid == 0) continue;
-            if (connected_apple.contains(apple_model_be_to_pnp_pid(r.pid))) {
+            if (is_apple_rule_connected(r.pid)) {
                 any_apple_connected = true;
             } else {
                 apple_cache_[r.pid].last_ok = false;
@@ -1832,13 +2035,13 @@ std::vector<DeviceBattery> BleSideChannelProvider::poll(bool verbose) {
     }
 
     if (need_apple_scan || need_fp_scan) {
-        auto batch = listen_passive_advertisements(2600, -78, has_fastpair_rule);
+        auto batch = listen_passive_advertisements(3600, -90, has_fastpair_rule);
         WinLockGuard lk(mtx_);
         if (need_apple_scan) {
             last_apple_scan_ms_ = now_ms;
             for (const auto& r : rules) {
                 if (r.engine != "ble_apple" || r.pid == 0) continue;
-                if (!connected_apple.contains(apple_model_be_to_pnp_pid(r.pid))) {
+                if (!is_apple_rule_connected(r.pid)) {
                     apple_cache_[r.pid].last_ok = false;
                     continue;
                 }

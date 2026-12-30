@@ -257,45 +257,6 @@ BtRadioDiag probe_bluetooth_radio_diag() {
     return d;
 }
 
-#ifdef BL_ENABLE_BLE_SIDECHANNEL
-bool has_paired_apple_audio_device() {
-    BLUETOOTH_FIND_RADIO_PARAMS rp{sizeof(BLUETOOTH_FIND_RADIO_PARAMS)};
-    HANDLE h_radio = nullptr;
-    HBLUETOOTH_RADIO_FIND rfind = BluetoothFindFirstRadio(&rp, &h_radio);
-    if (rfind) BluetoothFindRadioClose(rfind);
-
-    BLUETOOTH_DEVICE_SEARCH_PARAMS sp{};
-    sp.dwSize = sizeof(sp);
-    sp.fReturnAuthenticated = TRUE;
-    sp.fReturnRemembered = TRUE;
-    sp.fReturnConnected = TRUE;
-    sp.fReturnUnknown = FALSE;
-    sp.fIssueInquiry = FALSE;
-    sp.hRadio = h_radio;
-
-    bool found = false;
-    BLUETOOTH_DEVICE_INFO btdi{};
-    btdi.dwSize = sizeof(btdi);
-    HBLUETOOTH_DEVICE_FIND hfind = BluetoothFindFirstDevice(&sp, &btdi);
-    if (hfind) {
-        do {
-            std::string low = wide_to_utf8(btdi.szName);
-            for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            if (low.find("beats") != std::string::npos ||
-                low.find("airpods") != std::string::npos ||
-                low.find("powerbeats") != std::string::npos ||
-                low.find("solo") != std::string::npos) {
-                found = true;
-                break;
-            }
-        } while (BluetoothFindNextDevice(hfind, &btdi));
-        BluetoothFindDeviceClose(hfind);
-    }
-    if (h_radio) CloseHandle(h_radio);
-    return found;
-}
-#endif
-
 std::string make_hid_runtime_id(uint16_t vid, uint16_t pid,
                                 const std::string& container_id, bool multi_instance,
                                 uint16_t usage_page = 0, bool dual_role = false) {
@@ -840,8 +801,7 @@ SetupScanResult run_setup_scan(bool deep_probe,
 
     bool ble_sidechannel_found = false;
 #ifdef BL_ENABLE_BLE_SIDECHANNEL
-    auto ble_matches = providers::scan_ble_sidechannel_gamepads(3400, false);
-    const bool paired_apple_audio = has_paired_apple_audio_device();
+    auto ble_matches = providers::scan_ble_sidechannel_gamepads(4200, false);
     std::set<uint64_t> seen_ble_addrs;
     std::set<uint16_t> seen_apple_models;
     for (const auto& bm : ble_matches) {
@@ -875,31 +835,34 @@ SetupScanResult run_setup_scan(bool deep_probe,
             item.engine = "ble_apple";
             item.kind = DeviceKind::Headset;
             item.connection = ConnectionType::Bluetooth;
-            item.online = true;
-            item.percent = bm.percent;
-            item.charging = bm.charging;
-            item.strong_verified = paired_apple_audio;
+            item.online = bm.live_battery;
+            if (bm.live_battery) item.percent = bm.percent;
+            item.charging = bm.live_battery && bm.charging;
+            item.strong_verified = true;
             item.pending_rule = rule;
 
             char mhex[8]{};
             std::snprintf(mhex, sizeof(mhex), "%04X", bm.model_id);
-            item.subtitle = zh
-                ? (L"Apple BLE 广播 · 0x" + utf8_to_wide(mhex) + L" · 实测 " + std::to_wstring(bm.percent) + L"%")
-                : (L"Apple BLE Adv · 0x" + utf8_to_wide(mhex) + L" · Live " + std::to_wstring(bm.percent) + L"%");
+            if (bm.live_battery) {
+                item.subtitle = zh
+                    ? (L"Apple BLE 广播 · 0x" + utf8_to_wide(mhex) + L" · 实测 " + std::to_wstring(bm.percent) + L"%")
+                    : (L"Apple BLE Adv · 0x" + utf8_to_wide(mhex) + L" · Live " + std::to_wstring(bm.percent) + L"%");
+            } else {
+                item.subtitle = zh
+                    ? (L"Apple BLE 广播 · 0x" + utf8_to_wide(mhex) + L" · 已连接，等待电量广播")
+                    : (L"Apple BLE Adv · 0x" + utf8_to_wide(mhex) + L" · Connected, awaiting BLE adv");
+            }
             apply_alias(item);
 
             if (already) {
                 item.state = SetupItemState::ActiveRule;
                 res.supported_items.push_back(std::move(item));
-            } else if (paired_apple_audio || auto_accept_probed) {
+            } else {
+                // scan_ble_sidechannel_gamepads 已按本机已连接蓝牙 ContainerId+PID 严格门控，支持用户自定义耳机名直接自动建规
                 item.state = SetupItemState::CatalogAdded;
                 res.active_rules.push_back(std::move(rule));
                 ++res.added_count;
                 res.supported_items.push_back(std::move(item));
-            } else {
-                // 未在本机蓝牙配对列表中找到同名 Apple/Beats 时，放入待确认区防邻居设备误加
-                item.state = SetupItemState::PendingConfirm;
-                res.pending_items.push_back(std::move(item));
             }
             continue;
         }
