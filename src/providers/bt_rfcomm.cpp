@@ -583,29 +583,71 @@ RfcommBrand detect_rfcomm_brand(const BtRfcommDeviceInfo& dev) {
 namespace bt_rfcomm_parsers {
 
 BtRfcommReading parse_heymelody(const std::vector<uint8_t>& buf) {
-    // AA <len_lo> <len_hi> <seq> <cmd_lo> <cmd_hi> ...
-    for (size_t i = 0; i + 7 < buf.size(); ++i) {
-        if (buf[i] != 0xAA) continue;
+    // 帧结构：AA <len:1> 00 00 <cmd_lo> <cmd_hi> F0 <plen_lo> <plen_hi> <payload[plen]>
+    // total = len + 2，payload 起始于 i + 9（与 OPPO / OnePlus / realme HeyMelody 实机抓包一致）
+    size_t i = 0;
+    while (i + 9 <= buf.size()) {
+        if (buf[i] != 0xAA) { ++i; continue; }
+        size_t total = static_cast<size_t>(buf[i + 1]) + 2u;
+        if (total < 9u || i + total > buf.size()) { ++i; continue; }
+
         uint16_t cmd = static_cast<uint16_t>(buf[i + 4] | (static_cast<uint16_t>(buf[i + 5]) << 8));
-        if (cmd != 0x8106 && cmd != 0x0204 && cmd != 0x8202) continue;
-        uint16_t flen = static_cast<uint16_t>(buf[i + 1] | (static_cast<uint16_t>(buf[i + 2]) << 8));
-        if (flen < 4 || i + 2u + flen > buf.size()) continue;
-        size_t start = i + 7;
-        size_t end = i + 2u + flen;
-        std::optional<uint8_t> lp, rp, cp;
-        bool lc = false, rc = false;
-        // 扫描 (type, val) 对: 1=L, 2=R, 3=Case; val: low7=pct (1..100), bit7=chg
-        for (size_t p = start; p + 1 < end; p += 2) {
-            uint8_t t = buf[p], v = buf[p + 1];
-            uint8_t pct = v & 0x7Fu;
-            bool chg = (v & 0x80u) != 0;
-            if (pct == 0 || pct > 100) continue;
-            if (t == 1) { lp = pct; lc = chg; }
-            else if (t == 2) { rp = pct; rc = chg; }
-            else if (t == 3) { cp = pct; }
+        size_t plen = static_cast<size_t>(buf[i + 7] | (static_cast<size_t>(buf[i + 8]) << 8));
+        size_t pstart = i + 9;
+        size_t pend = std::min(pstart + plen, i + total);
+        if (pstart < pend) {
+            const uint8_t* p = buf.data() + pstart;
+            size_t len = pend - pstart;
+            bool is_bat = false;
+            if (cmd == 0x8106) {
+                is_bat = true;
+            } else if (cmd == 0x0204 && len >= 2 && p[0] == 0x01) {
+                ++p; --len; is_bat = true;
+            } else if (cmd == 0x8202 && len >= 3 && p[0] == 0x00 && p[1] == 0x01) {
+                p += 2; len -= 2; is_bat = true;
+            }
+            if (is_bat && len >= 1) {
+                // 可选前导 0x00 状态字节
+                if (len >= 2 && p[0] == 0x00) { ++p; --len; }
+                uint8_t count = p[0];
+                std::optional<uint8_t> lp, rp, cp;
+                bool lc = false, rc = false;
+                auto put = [&](uint8_t comp, uint8_t pct, bool chg) {
+                    if (pct == 0 || pct > 100) return;
+                    if (comp == 1) { lp = pct; lc = chg; }
+                    else if (comp == 2) { rp = pct; rc = chg; }
+                    else if (comp == 3) { cp = pct; }
+                };
+
+                bool tagged_pairs = (count > 0 && count <= 8 && len >= 1u + static_cast<size_t>(count) * 2u);
+                if (tagged_pairs) {
+                    for (uint8_t k = 0; k < count; ++k) {
+                        uint8_t comp = p[1u + k * 2u];
+                        if (comp < 1 || comp > 3) { tagged_pairs = false; break; }
+                    }
+                }
+                if (tagged_pairs) {
+                    for (uint8_t k = 0; k < count; ++k) {
+                        uint8_t comp = p[1u + k * 2u];
+                        uint8_t raw  = p[2u + k * 2u];
+                        put(comp, raw & 0x7Fu, (raw & 0x80u) != 0);
+                    }
+                } else if (count == 4 && len >= 7) {
+                    put(1, p[1], p[2] != 0);
+                    put(2, p[3], p[4] != 0);
+                    put(3, p[5], p[6] != 0);
+                } else {
+                    for (size_t k = 0; k + 1 < len; k += 2) {
+                        uint8_t comp = p[k];
+                        uint8_t raw  = p[k + 1];
+                        put(comp, raw & 0x7Fu, (raw & 0x80u) != 0);
+                    }
+                }
+                auto r = finalize_buds(lp, lc, rp, rc, cp, "HeyMelody");
+                if (r.ok) return r;
+            }
         }
-        auto r = finalize_buds(lp, lc, rp, rc, cp, "HeyMelody");
-        if (r.ok) return r;
+        i += total;
     }
     return {};
 }
