@@ -27,6 +27,8 @@ enum class SetupItemState {
 
 struct SetupDeviceItem {
     SetupItemState state = SetupItemState::BuiltIn;
+    std::string device_id;    // 与主程序一致的设备 ID（用于 [alias] 自定义改名）
+    std::wstring default_name; // 硬件/规则默认名（用于恢复默认）
     std::wstring name;
     std::wstring subtitle;
     std::string engine;
@@ -54,8 +56,10 @@ struct SetupScanResult {
     std::vector<HidDeviceInfo> unknown_hid;
     std::vector<XInputControllerEntry> unresolved_xinput;
     std::vector<DeviceProtocolRule> active_rules;
+    DeviceAliasMap aliases;
 
     size_t added_count = 0;
+    bool config_dirty = false;
     bool config_saved = false;
     bool notified_running_app = false;
 
@@ -73,7 +77,10 @@ SetupScanResult run_setup_scan(bool deep_probe,
                                bool zh);
 
 // 写入 devices.conf、更新/清理 unknown_devices_report.txt 并通知运行中的 BatteryLite 热重载
-bool save_and_notify_setup_config(SetupScanResult& res, bool zh);
+bool save_and_notify_setup_config(SetupScanResult& res, bool zh, bool force_save = false);
+
+// 用户在 GUI 中对 supported_items[idx] 自定义显示名称（传空字符串则恢复默认名）
+bool rename_supported_item(SetupScanResult& res, size_t item_idx, const std::wstring& new_name, bool zh);
 
 // 用户在 GUI 中对 pending_items[idx] 点击“确认写入”或“跳过”
 bool confirm_pending_item(SetupScanResult& res, size_t pending_idx, bool accept, bool zh);

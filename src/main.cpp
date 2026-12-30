@@ -1,5 +1,6 @@
 #include "core/config.hpp"
 #include "core/i18n.hpp"
+#include "core/keyboard_activity.hpp"
 #include "core/monitor.hpp"
 #include "providers/registry.hpp"
 #include "ui/context_menu.hpp"
@@ -532,7 +533,20 @@ LRESULT CALLBACK host_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             break;
 
+        case bl::WM_SYNC_KBD_RAW_INPUT:
+            bl::keyboard_activity_apply_registration(hwnd);
+            return 0;
+
+        case WM_INPUT:
+            bl::keyboard_activity_on_wm_input(reinterpret_cast<HRAWINPUT>(lp));
+            return 0;
+
+        case WM_INPUT_DEVICE_CHANGE:
+            bl::keyboard_activity_forget_handle();
+            return 0;
+
         case WM_DEVICECHANGE:
+            bl::keyboard_activity_forget_handle();
             if (!ctx->demo_mode && (wp == DBT_DEVICEARRIVAL ||
                                     wp == DBT_DEVICEREMOVECOMPLETE ||
                                     wp == DBT_DEVNODES_CHANGED)) {
@@ -551,6 +565,7 @@ LRESULT CALLBACK host_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
 
         case WM_DESTROY:
+            bl::keyboard_activity_attach(nullptr);
             KillTimer(hwnd, kTimerHoverShow);
             KillTimer(hwnd, kTimerHoverWatch);
             if (ctx->dev_notify_hid) {
@@ -671,6 +686,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int) {
         if (single_mutex) CloseHandle(single_mutex);
         return 1;
     }
+    bl::keyboard_activity_attach(host_hwnd);
 
     bl::ui::FlyoutWindow flyout(
         hinst,

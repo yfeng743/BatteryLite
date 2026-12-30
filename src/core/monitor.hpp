@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/config.hpp"
 #include "core/provider.hpp"
 #include "core/types.hpp"
 #include "core/win_sync.hpp"
@@ -45,13 +46,23 @@ private:
     static DWORD WINAPI worker_entry(LPVOID param);
     void worker_loop();
     void run_poll_cycle(bool verbose);
+    bool reload_aliases_if_changed();
 
     std::vector<std::unique_ptr<IDeviceProvider>> providers_;
     uint32_t poll_interval_sec_;
     UpdateCallback on_update_;
 
+    std::wstring alias_config_path_;
+    bool alias_checked_ = false;
+    bool alias_file_exists_ = false;
+    FILETIME alias_mtime_{};
+    DWORD alias_size_low_ = 0;
+    DWORD alias_size_high_ = 0;
+    DeviceAliasMap aliases_;
+
     mutable WinMutex data_mtx_;
     std::unordered_map<std::string, DeviceBattery> cache_;
+    std::unordered_map<std::string, std::wstring> default_names_;
     int64_t last_updated_unix_ = 0;
 
     WinMutex wake_mtx_;

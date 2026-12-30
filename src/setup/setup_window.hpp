@@ -33,6 +33,7 @@ private:
         DeepToggle,
         UpdateCatalogBtn,
         RescanBtn,
+        RenameDevice,
         ConfirmPending,
         SkipPending,
         CopyFeedback,
@@ -62,8 +63,9 @@ private:
 
     void draw_text(Gdiplus::Graphics& g, const std::wstring& txt, bool mono, float size_dip, int style,
                    Gdiplus::RectF rc, Gdiplus::StringAlignment align, Gdiplus::Color col);
-    void draw_device_card(Gdiplus::Graphics& g, const SetupDeviceItem& item,
+    void draw_device_card(Gdiplus::Graphics& g, const SetupDeviceItem& item, size_t idx,
                           float x, float y, float w, bool dark, const ui::ThemePalette& p);
+    void open_rename_dialog(size_t item_idx);
     void draw_pending_card(Gdiplus::Graphics& g, const SetupDeviceItem& item, size_t idx,
                            float x, float y, float w, bool dark, const ui::ThemePalette& p);
     void draw_feedback_section(Gdiplus::Graphics& g, float x, float& y, float w,

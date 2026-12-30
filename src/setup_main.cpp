@@ -39,6 +39,10 @@ void attach_stdout_for_cli() {
                 _dup2(fd, _fileno(stdout));
                 _close(fd);
                 setvbuf(stdout, nullptr, _IONBF, 0);
+            } else if (fd != -1) {
+                _close(fd);
+            } else {
+                CloseHandle(h_dup);
             }
         }
     } else if (AttachConsole(ATTACH_PARENT_PROCESS)) {

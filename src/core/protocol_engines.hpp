@@ -13,7 +13,8 @@ struct ProtocolQueryResult {
     bool ok = false;                 // 收到合法响应（设备在线）
     std::optional<uint8_t> percent;  // 0..100；若设备仅报告充电无百分比则为 nullopt
     bool charging = false;
-    std::string device_name;         // 可选：设备固件实时回报的真实型号名（如 RAWM JSON dn 字段）
+    std::string device_name;         // 可选：设备固件实时回报的真实型号名（如 RAWM JSON / 飞智型号 ID）
+    std::string hardware_id;         // 可选：固件回报的硬件序列号（如飞智 4 字节序列号）
 };
 
 #ifdef BL_BUILD_SETUP
@@ -51,7 +52,10 @@ struct HidReportFingerprint {
 // - mchose_legacy       : CompX / 北盈 20B 键盘 0x13 协议（狼蛛 F87/F99 Pro、迈从 G75/K87、VGN、RK 等，带 sum8 校验）
 // - bytech_mouse        : BY Tech / 迈从 PixArt 鼠标（41E4:1001 G7 Max / 372E, FF00 Feature 0x03）
 // - bytech_8k           : 北盈 8K 键盘接收器（372E:106C AULA HERO 68 / ATK 8K, FF60:0061 20B 0x87）
-// - rapoo_24g           : 雷柏 Rapoo 2.4G 鼠键（VT9/VT7/VT3/VT0/MT760/V700DIY，绝不触碰 Feature 0x2B）
+// - rapoo_24g           : 雷柏 Rapoo 2.4G 鼠键（VT9/VT7/VT3/VT3s Max/VT0/MT760/V700DIY，绝不触碰 Feature 0x2B）
+// - flydigi_24g         : 飞智 Flydigi V1 (04B4/04B5 DInput) / V2 (37D7) 手柄（自动区分黑武士 4/八爪鱼 4 等型号）
+// - cmedia_headset      : 迈从 S9 Pro/V9 Pro/V9 Turbo/X9、FIFINE HT6 等 C-Media 55 65 无线耳机（兼容 0x00/0x1A 状态码）
+// - hecate_headset      : 漫步者 HECATE G5 Max / G3 Max / G2 Max 无线耳机（单次防爆音唤醒 ED 01）
 // - leadjoy_zhiwan      : LeadJoy / LiteEMF 天剑 Pro / Xeno Pro（4131:830A, FF80:0001 65B MessagePack）
 // - asus_rog            : 华硕 ROG 无线键盘/鼠标（VID 0B05, FF00:0001）
 // - steelseries_mouse   : 赛睿无线鼠标（VID 1038, Aerox / Rival / Prime, 0xD2 / 0x92）

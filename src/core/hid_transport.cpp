@@ -1,7 +1,9 @@
 #include "core/hid_transport.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
+#include <devpropdef.h>
 #include <hidsdi.h>
 #include <hidpi.h>
 #include <setupapi.h>
@@ -9,6 +11,55 @@
 namespace bl {
 
 namespace {
+
+constexpr DEVPROPKEY kPkeyHidContainerId = {
+    {0x8C7ED206, 0x3F8A, 0x4827, {0xB3, 0xAB, 0xAE, 0x9E, 0x1F, 0xAE, 0xFC, 0x6C}}, 2};
+
+std::string query_hid_container_id(HDEVINFO dev_info, SP_DEVINFO_DATA* dev_data, const wchar_t* path) {
+    if (dev_data) {
+        DEVPROPTYPE type = 0;
+        GUID g{};
+        DWORD needed = 0;
+        if (SetupDiGetDevicePropertyW(dev_info, dev_data, &kPkeyHidContainerId, &type,
+                                      reinterpret_cast<PBYTE>(&g), sizeof(g), &needed, 0) &&
+            type == DEVPROP_TYPE_GUID) {
+            char buf[40]{};
+            std::snprintf(buf, sizeof(buf),
+                          "%08lx%04x%04x%02x%02x%02x%02x%02x%02x%02x%02x",
+                          g.Data1, g.Data2, g.Data3,
+                          g.Data4[0], g.Data4[1], g.Data4[2], g.Data4[3],
+                          g.Data4[4], g.Data4[5], g.Data4[6], g.Data4[7]);
+            return buf;
+        }
+    }
+    // 兜底：对设备路径去除 &colXX 后做 FNV-1a 32 位哈希
+    uint32_t h = 2166136261u;
+    if (path) {
+        std::string norm;
+        for (const wchar_t* p = path; *p; ++p) {
+            wchar_t c = *p;
+            if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+            norm.push_back(static_cast<char>(c & 0xFFu));
+        }
+        size_t pos = norm.find("&col");
+        if (pos != std::string::npos) {
+            size_t end = pos + 4;
+            while (end < norm.size() &&
+                   ((norm[end] >= '0' && norm[end] <= '9') ||
+                    (norm[end] >= 'a' && norm[end] <= 'f'))) {
+                ++end;
+            }
+            norm.erase(pos, end - pos);
+        }
+        for (char c : norm) {
+            h ^= static_cast<uint32_t>(static_cast<unsigned char>(c));
+            h *= 16777619u;
+        }
+    }
+    char fb[12]{};
+    std::snprintf(fb, sizeof(fb), "%08x", h);
+    return fb;
+}
 
 std::wstring query_hid_string(HANDLE h, BOOLEAN(WINAPI* fn)(HANDLE, PVOID, ULONG)) {
     wchar_t buf[128]{};
@@ -89,7 +140,9 @@ std::vector<HidDeviceInfo> HidDevice::enumerate(uint16_t filter_vid, uint16_t fi
         auto* detail = reinterpret_cast<SP_DEVICE_INTERFACE_DETAIL_DATA_W*>(detail_buf.data());
         detail->cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W);
 
-        if (!SetupDiGetDeviceInterfaceDetailW(dev_info, &iface_data, detail, req_size, nullptr, nullptr)) {
+        SP_DEVINFO_DATA dev_data{};
+        dev_data.cbSize = sizeof(SP_DEVINFO_DATA);
+        if (!SetupDiGetDeviceInterfaceDetailW(dev_info, &iface_data, detail, req_size, nullptr, &dev_data)) {
             continue;
         }
 
@@ -114,6 +167,7 @@ std::vector<HidDeviceInfo> HidDevice::enumerate(uint16_t filter_vid, uint16_t fi
             if (match_vid && match_pid) {
                 HidDeviceInfo info;
                 info.path = detail->DevicePath;
+                info.container_id = query_hid_container_id(dev_info, &dev_data, detail->DevicePath);
                 info.vid = attrs.VendorID;
                 info.pid = attrs.ProductID;
                 query_caps(h, info.usage_page, info.usage,
@@ -140,6 +194,24 @@ bool HidDevice::open(const std::wstring& path, bool read_write) {
         nullptr,
         OPEN_EXISTING,
         FILE_FLAG_OVERLAPPED,
+        nullptr);
+    if (handle_ == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    uint16_t up = 0, u = 0;
+    query_caps(handle_, up, u, input_len_, output_len_, feature_len_);
+    return true;
+}
+
+bool HidDevice::open_features_only(const std::wstring& path) {
+    close();
+    handle_ = CreateFileW(
+        path.c_str(),
+        0,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        nullptr,
+        OPEN_EXISTING,
+        0,
         nullptr);
     if (handle_ == INVALID_HANDLE_VALUE) {
         return false;
@@ -236,7 +308,12 @@ void HidDevice::flush_input(uint32_t max_packets) const {
 bool HidDevice::set_feature(std::span<const uint8_t> data) const {
     if (!is_open() || data.empty()) return false;
     const size_t len = (feature_len_ > 0) ? feature_len_ : data.size();
-    std::vector<uint8_t> buf(len, 0);
+    return set_feature_len(data, len);
+}
+
+bool HidDevice::set_feature_len(std::span<const uint8_t> data, size_t exact_len) const {
+    if (!is_open() || data.empty() || exact_len == 0) return false;
+    std::vector<uint8_t> buf(exact_len, 0);
     std::memcpy(buf.data(), data.data(), std::min(buf.size(), data.size()));
     return HidD_SetFeature(handle_, buf.data(), static_cast<ULONG>(buf.size())) != FALSE;
 }
@@ -244,9 +321,30 @@ bool HidDevice::set_feature(std::span<const uint8_t> data) const {
 bool HidDevice::get_feature(std::vector<uint8_t>& buf, uint8_t report_id) const {
     if (!is_open()) return false;
     const size_t len = (feature_len_ > 0) ? feature_len_ : 65;
-    buf.assign(len, 0);
+    return get_feature_len(buf, report_id, len);
+}
+
+bool HidDevice::get_feature_len(std::vector<uint8_t>& buf, uint8_t report_id, size_t exact_len) const {
+    if (!is_open() || exact_len == 0) return false;
+    buf.assign(exact_len, 0);
     buf[0] = report_id;
     return HidD_GetFeature(handle_, buf.data(), static_cast<ULONG>(buf.size())) != FALSE;
+}
+
+bool HidDevice::get_input_report(std::vector<uint8_t>& buf, uint8_t report_id, size_t exact_len) const {
+    if (!is_open()) return false;
+    const size_t len = (exact_len > 0) ? exact_len : ((input_len_ > 0) ? input_len_ : 65);
+    buf.assign(len, 0);
+    buf[0] = report_id;
+    return HidD_GetInputReport(handle_, buf.data(), static_cast<ULONG>(buf.size())) != FALSE;
+}
+
+bool HidDevice::set_output_report(std::span<const uint8_t> data, size_t exact_len) const {
+    if (!is_open() || data.empty()) return false;
+    const size_t len = (exact_len > 0) ? exact_len : ((output_len_ > 0) ? output_len_ : data.size());
+    std::vector<uint8_t> buf(len, 0);
+    std::memcpy(buf.data(), data.data(), std::min(buf.size(), data.size()));
+    return HidD_SetOutputReport(handle_, buf.data(), static_cast<ULONG>(buf.size())) != FALSE;
 }
 
 } // namespace bl

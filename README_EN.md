@@ -4,14 +4,14 @@
 
 A lightweight Windows 10 / 11 system-tray battery monitor for wireless mice, gamepads, headsets, and keyboards. Built with C++20 and pure Win32 / GDI+, statically linked with no third-party DLLs.
 
-BatteryLite splits hardware discovery from the background tray app: run `BatteryLite-Setup` once to detect your peripherals and write only the matched entries into `devices.conf`. After that, the tray process polls only your own devices, sitting around **0.8–1.5 MB** in Task Manager (private working set) with a ~504 KB single executable.
+BatteryLite splits hardware discovery from the background tray app: run `BatteryLite-Setup` once to detect your peripherals and write only the matched entries into `devices.conf`. After that, the tray process polls only your own devices, sitting around **0.8–1.5 MB** in Task Manager (private working set) with a ~747 KB single executable.
 
 ## Editions
 
 | Edition | Files | Size | Notes |
 | :--- | :--- | :---: | :--- |
-| **Standard** | `BatteryLite.exe`<br>`BatteryLite-Setup.exe` | 504 KB<br>566 KB | Pure Win32, no WinRT, zero networking in tray app. Supports Bluetooth, native wireless XInput, and 23 on-demand 2.4G HID protocol engines. |
-| **BLE Side-Channel** | `BatteryLite-BLE.exe`<br>`BatteryLite-Setup-BLE.exe` | 542 KB<br>624 KB | Adds 3 on-demand BLE side-channel engines (`ble_krly`, `ble_keylinker`, `ble_gatt_batt`) for third-party 2.4G XInput gamepads (e.g., EasySMX X5 Pro / X10 / X20) that don't expose battery over USB HID. Polls only while XInput is connected, throttled to 55s and disconnects immediately after reading. |
+| **Standard** | `BatteryLite.exe`<br>`BatteryLite-Setup.exe` | ~747 KB<br>~840 KB | Pure Win32, no WinRT, zero networking in tray app. Supports Bluetooth (with 6-brand Classic RFCOMM earbud enrichment), native wireless XInput, USB/HID UPS, and 57 on-demand 2.4G HID protocol engines. |
+| **BLE Side-Channel** | `BatteryLite-BLE.exe`<br>`BatteryLite-Setup-BLE.exe` | ~802 KB<br>~915 KB | Adds on-demand BLE side-channel engines (`ble_krly`, `ble_keylinker`, `ble_gatt_batt`) plus passive Apple Continuity & Google Fast Pair (`0xFE2C`) advertisement listeners for third-party 2.4G XInput gamepads and wireless earbuds. |
 
 ## Screenshots
 
@@ -35,7 +35,7 @@ Custom GDI+ menu with inline toggle pills, 3-way tray icon style switcher, and l
 
 ### Setup Wizard
 
-Matches **224** built-in + external (`catalog/protocols.conf`) rules with a manual **↓ Rules** button to hot-update the catalog over HTTPS (System32-locked `winhttp.dll`, TLS 1.2+, redirects disabled, strict engine/HID sandbox validation, zero networking in the tray app), writes only detected devices to `devices.conf`, safely probes unlisted HID devices using strong-fingerprint chip checks, and exports privacy-safe diagnostic reports (app version, Windows build, Bluetooth radio state, rule count, matched status, and zero-write HID Report ID fingerprints).
+Matches **329** built-in + external (`catalog/protocols.conf`) rules with a manual **↓ Rules** button to hot-update the catalog over HTTPS (System32-locked `winhttp.dll`, TLS 1.2+, redirects disabled, strict engine/safety sandbox validation, zero networking in the tray app), lets you rename any device via a themed rounded card dialog, writes only detected devices to `devices.conf`, safely probes unlisted HID devices, and exports privacy-safe diagnostic reports.
 
 ![Setup Wizard](docs/images/setup-wizard.png)
 
@@ -56,9 +56,10 @@ Measured on Windows 10 x64 after opening/closing the card and completing multipl
 ## Supported Protocols (Sorted by Brand Recognition)
 
 - **Always On**:
-  - **Bluetooth**: Classic HFP and BLE GATT via Windows APIs.
-  - **Native Wireless XInput**: Dynamically loaded `xinput1_4.dll`.
-- **On-Demand 2.4G HID (23 engines / 224 built-in rules, active only when written to `devices.conf`)**:
+  - **Bluetooth + Classic RFCOMM Earbuds**: Windows HFP, BLE GATT (with charging state & ZMK split-keyboard multi-battery), plus dynamically loaded `System32\ws2_32.dll` RFCOMM enrichment (OPPO/OnePlus/realme HeyMelody, Huawei FreeBuds, Samsung Galaxy Buds, Sony WH/WF-1000XM3–5, Anker Soundcore, Nothing Ear/CMF Buds).
+  - **Native Wireless XInput**: Dynamically loaded `xinput1_4.dll` with Bluetooth Xbox PID de-duplication.
+  - **USB / HID UPS**: Pure Win32 `GUID_DEVICE_BATTERY` (`BATTERY_IS_SHORT_TERM` only, excluding internal laptop batteries).
+- **On-Demand 2.4G HID (57 engines / 329 built-in rules, active only when written to `devices.conf`, with 2.4G keyboard sleep protection)**:
   - **Logitech** (`hidpp20`, `hid_query`) — Lightspeed / Bolt / Unifying mice & keyboards; G PRO / PRO X / PRO X 2 / G325 / G522 / PRO X 3 / G733 / G535 / G533 / G935 headsets; Astro A50 / A20 X
   - **Razer** (`razer`, `razer_headset`) — Wireless mice & keyboards (90B); BlackShark V3 / V3 X / V2 HS / V2 Pro, Kraken V4, Barracuda X, Nari headsets
   - **SteelSeries** (`steelseries_headset`, `steelseries_mouse`) — Arctis 7 / 7+ / 9, Arctis Nova 3P / 5 / 7 / Pro Wireless; Aerox / Rival / Prime mice

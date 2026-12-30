@@ -23,8 +23,10 @@ struct BleBatteryReading {
 
 #ifdef BL_BUILD_SETUP
 struct BleSideChannelMatch {
-    std::string engine;      // "ble_krly" / "ble_keylinker" / "ble_gatt_batt"
-    uint64_t ble_addr = 0;   // 48-bit BLE MAC
+    std::string engine;      // "ble_krly" / "ble_keylinker" / "ble_gatt_batt" / "ble_apple"
+    uint64_t ble_addr = 0;   // 48-bit BLE MAC（ble_apple 为 0，改用 model_id 匹配以兼容 Apple 随机 MAC 轮换）
+    uint16_t model_id = 0;   // ble_apple 专用：Apple Continuity 16 位型号码（如 0x0620 = Beats Solo 3）
+    DeviceKind kind = DeviceKind::Gamepad;
     std::string name;        // 展示名（UTF-8）
     int16_t rssi = -100;
     uint8_t percent = 0;
@@ -61,6 +63,7 @@ private:
     struct CachedState {
         bool last_gate_online = false;
         uint64_t last_poll_ms = 0;
+        uint64_t last_seen_ms = 0;
         std::optional<uint8_t> last_percent;
         bool last_charging = false;
         bool last_ok = false;
@@ -75,6 +78,10 @@ private:
     DWORD last_size_high_ = 0;
     std::vector<DeviceProtocolRule> ble_rules_;
     std::map<uint64_t, CachedState> cache_;
+    std::map<uint16_t, CachedState> apple_cache_;
+    std::map<uint64_t, CachedState> fastpair_cache_;
+    uint64_t last_apple_scan_ms_ = 0;
+    uint64_t last_fastpair_scan_ms_ = 0;
 };
 
 } // namespace bl::providers

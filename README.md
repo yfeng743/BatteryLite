@@ -4,14 +4,14 @@
 
 Windows 10 / 11 轻量无线外设电量托盘工具，用 C++20 + 原生 Win32 / GDI+ 编写，全静态编译，无第三方 DLL 依赖。
 
-写这个工具的初衷很简单：手上的无线鼠标、手柄和蓝牙耳机分属不同品牌，不想为了看个电量在后台挂好几个占几百 MB 内存的官方驱动。BatteryLite 把“扫描设备和匹配协议”单独放在 `BatteryLite-Setup` 里，首次运行检测完只把本机实际用到的设备写进 `devices.conf`，主程序平时只查你自己的设备。常驻后台时任务管理器内存占用约 **0.8–1.5 MB**，单个 EXE 约 **500 KB**。
+写这个工具的初衷很简单：手上的无线鼠标、手柄和蓝牙耳机分属不同品牌，不想为了看个电量在后台挂好几个占几百 MB 内存的官方驱动。BatteryLite 把“扫描设备和匹配协议”单独放在 `BatteryLite-Setup` 里，首次运行检测完只把本机实际用到的设备写进 `devices.conf`，主程序平时只查你自己的设备。常驻后台时任务管理器内存占用约 **0.8–1.5 MB**，单个 EXE 约 **750 KB**，全静态零第三方 DLL。
 
 ## 两个版本怎么选
 
 | 版本 | 包含文件 | 大小 | 说明 |
 | :--- | :--- | :---: | :--- |
-| **标准版** | `BatteryLite.exe`<br>`BatteryLite-Setup.exe` | 504 KB<br>566 KB | 纯 Win32，不加载 WinRT，主程序零联网。适合绝大多数用户，支持通用蓝牙、原生无线 XInput 手柄和 23 套 2.4G HID 协议引擎。 |
-| **BLE 增强版** | `BatteryLite-BLE.exe`<br>`BatteryLite-Setup-BLE.exe` | 542 KB<br>624 KB | 在标准版基础上增加并发 BLE 侧信道（`KRLY/QMacro`、`KeyLinker`、手柄 `0x180F`），适合 2.4G XInput 模式下无法走 HID 读电的第三方手柄（例如易速马 X5 Pro / X10 / X20）。仅在检测到 XInput 在线时按 55 秒节流短连读取，读完即断。 |
+| **标准版** | `BatteryLite.exe`<br>`BatteryLite-Setup.exe` | ~747 KB<br>~840 KB | 纯 Win32，不加载 WinRT，主程序零联网。适合绝大多数用户，支持通用蓝牙（含 6 大品牌 RFCOMM 耳机增强）、原生无线 XInput 手柄、USB/HID UPS 与 57 套按需 2.4G HID 协议引擎。 |
+| **BLE 增强版** | `BatteryLite-BLE.exe`<br>`BatteryLite-Setup-BLE.exe` | ~802 KB<br>~915 KB | 在标准版基础上增加并发 BLE 侧信道（`KRLY/QMacro`、`KeyLinker`、手柄 `0x180F`）及 Apple Continuity / Google Fast Pair (`0xFE2C`) 被动广播，适合 2.4G XInput 第三方手柄（如易速马 X5 Pro / X10 / X20）及 AirPods/Beats/Fast Pair 耳机。 |
 
 ## 界面与功能说明
 
@@ -39,7 +39,7 @@ Windows 10 / 11 轻量无线外设电量托盘工具，用 C++20 + 原生 Win32 
 
 ### Setup 设备检测与配置向导
 
-`BatteryLite-Setup` 内置 **224 条**高可信外设规则（同时支持外置 `catalog/protocols.conf` 扩充，点击右上角 **「↓ 规则库」** 可手动拉取仓库最新规则热更新；更新过程仅从 `System32` 加载 `winhttp.dll`、锁死 HTTPS TLS 1.2+ 与禁重定向，并经过严格引擎白名单与 HID 规则沙箱校验，主程序保持彻底离线）：
+`BatteryLite-Setup` 内置 **329 条**高可信外设规则（同时支持外置 `catalog/protocols.conf` 扩充，点击右上角 **「↓ 规则库」** 可手动拉取仓库最新规则热更新；更新过程仅从 `System32` 加载 `winhttp.dll`、锁死 HTTPS TLS 1.2+ 与禁重定向，并经过严格引擎白名单与硬件安全红线沙箱校验，主程序保持彻底离线），支持在设备列表直接打开圆角卡片弹窗自定义设备中英文显示名并热重载主程序：
 - 检测到的蓝牙和原生 XInput 设备直接显示，2.4G HID 与 BLE 侧信道设备按需写入本机 `devices.conf` 并通知主程序热重载。
 - 遇到规则库里未收录的 2.4G 设备，默认先用零写入标准 HID 电池页和强校验公版方案（CompX CRC-0x55、HID++ 2.0、MCHOSE V3 XOR、Razer 90B CRC、BY Tech Feature-03 双变体、北盈 8K / 13-4A CRC、C-Media 55-65、EVision FF1C、永嘉微 YJX-CHIP AA-30）做安全试探，命中后会给出实测电量由你核对确认后再写入；也可打开「深度试探」扩大范围。
 - 仍然无法识别的设备会在底部生成脱敏诊断报告（含程序版本、系统 Build、本机蓝牙开关状态、规则库统计、已命中设备状态与只读 HID Report ID 指纹，不含用户名、路径或序列号），点击「一键复制反馈报告」即可直接贴到 Issue 请求适配。
@@ -63,10 +63,11 @@ Windows 10 / 11 轻量无线外设电量托盘工具，用 C++20 + 原生 Win32 
 ## 支持的协议与设备（按品牌知名度排序）
 
 - **默认启用（无需写入 `devices.conf`）**：
-  - **通用蓝牙**：Windows 经典蓝牙 HFP 与 BLE GATT（蓝牙耳机、鼠标、键盘、手柄等）。
-  - **原生无线 XInput**：动态加载系统 `xinput1_4.dll`，支持 Xbox 无线手柄及原生上报电量的 XInput 手柄。
+  - **通用蓝牙 + RFCOMM 耳机增强**：Windows 经典蓝牙 HFP、BLE GATT（支持充电状态与 ZMK 分体键盘多电池），以及动态按需 RFCOMM 1% 精准读电（OPPO / 一加 / 真我 HeyMelody、华为 FreeBuds、三星 Galaxy Buds、Sony WH/WF-1000XM3~5、Anker Soundcore、Nothing Ear / CMF Buds）。
+  - **原生无线 XInput**：动态加载系统 `xinput1_4.dll`，自动识别并过滤蓝牙 Xbox 手柄防止重复卡片。
+  - **USB / HID UPS 不间断电源**：纯 Win32 `GUID_DEVICE_BATTERY` 直读外置 UPS 电量与充放电状态（严格排除笔记本内置电池）。
 
-- **按需启用 2.4G HID（由 Setup 检测到后写入 `devices.conf` 生效，共 23 套引擎 / 224 条内置规则）**：
+- **按需启用 2.4G HID（由 Setup 检测到后写入 `devices.conf` 生效，共 57 套引擎 / 329 条内置规则，含 2.4G 键盘休眠防唤醒保护）**：
 
 | 品牌 / 类型 | 引擎名 | 覆盖范围示例 |
 | :--- | :--- | :--- |

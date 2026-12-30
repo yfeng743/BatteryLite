@@ -12,6 +12,7 @@ struct HidDeviceInfo {
     std::wstring path;
     std::wstring product;
     std::wstring manufacturer;
+    std::string container_id; // 物理 USB 设备容器 ID（区分同 VID:PID 的多台接收器）
     uint16_t vid = 0;
     uint16_t pid = 0;
     uint16_t usage_page = 0;
@@ -37,6 +38,8 @@ public:
 
     // 按设备路径打开（始终以 OVERLAPPED 模式打开，支持安全超时读取）
     bool open(const std::wstring& path, bool read_write = true);
+    // 仅以 0 访问权限打开 Feature/元数据通道（可绕过 Windows 对标准鼠键集合的独占拒绝）
+    bool open_features_only(const std::wstring& path);
     void close();
     bool is_open() const { return handle_ != INVALID_HANDLE_VALUE; }
     HANDLE native_handle() const { return handle_; }
@@ -54,9 +57,13 @@ public:
     // 清空残留输入队列
     void flush_input(uint32_t max_packets = 16) const;
 
-    // Feature Report 读写（供部分赛睿/雷蛇/海盗船/手柄协议使用）
+    // Feature Report / 控制传输读写（供赛睿/雷蛇/海盗船/手柄/零写入快照等协议使用）
     bool set_feature(std::span<const uint8_t> data) const;
+    bool set_feature_len(std::span<const uint8_t> data, size_t exact_len) const;
     bool get_feature(std::vector<uint8_t>& buf, uint8_t report_id = 0) const;
+    bool get_feature_len(std::vector<uint8_t>& buf, uint8_t report_id, size_t exact_len) const;
+    bool get_input_report(std::vector<uint8_t>& buf, uint8_t report_id, size_t exact_len = 0) const;
+    bool set_output_report(std::span<const uint8_t> data, size_t exact_len = 0) const;
 
 private:
     HANDLE handle_ = INVALID_HANDLE_VALUE;

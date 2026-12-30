@@ -289,7 +289,7 @@ void SetupWindow::draw_text(Gdiplus::Graphics& g, const std::wstring& txt, bool 
     g.DrawString(txt.c_str(), static_cast<INT>(txt.size()), &font, rc, &sf, &br);
 }
 
-void SetupWindow::draw_device_card(Gdiplus::Graphics& g, const SetupDeviceItem& item,
+void SetupWindow::draw_device_card(Gdiplus::Graphics& g, const SetupDeviceItem& item, size_t idx,
                                    float x, float y, float w, bool dark, const ui::ThemePalette& p) {
     Gdiplus::Color card_bg  = dark ? argb(255, 0x22242B) : argb(255, 0xFFFFFF);
     Gdiplus::Color card_bd  = dark ? argb(255, 0x323540) : argb(255, 0xE2E6EE);
@@ -316,15 +316,7 @@ void SetupWindow::draw_device_card(Gdiplus::Graphics& g, const SetupDeviceItem& 
         else g.DrawArc(&ap, rx, ry, rd, rd, -90.0f, 360.0f * static_cast<float>(pct) / 100.0f);
     }
 
-    // 设备名 + 协议/连接副标题
-    draw_text(g, item.name, false, 13.0f, Gdiplus::FontStyleBold,
-              Gdiplus::RectF(x + 54.0f, y + 8.0f, w - 208.0f, 19.0f),
-              Gdiplus::StringAlignmentNear, p.text_primary);
-    draw_text(g, item.subtitle, false, 11.0f, Gdiplus::FontStyleRegular,
-              Gdiplus::RectF(x + 54.0f, y + 28.0f, w - 208.0f, 16.0f),
-              Gdiplus::StringAlignmentNear, p.text_secondary);
-
-    // 状态徽章
+    // 状态徽章 + 改名按钮位置计算
     const wchar_t* tag = zh_ ? L"已内置" : L"Built-in";
     Gdiplus::Color tag_bg = green_bg;
     Gdiplus::Color tag_fg = green;
@@ -336,8 +328,40 @@ void SetupWindow::draw_device_card(Gdiplus::Graphics& g, const SetupDeviceItem& 
         tag_fg = cyan;
     }
 
-    float badge_w = zh_ ? 54.0f : 62.0f;
-    float badge_x = x + w - 76.0f - badge_w;
+    float badge_w = zh_ ? 52.0f : 60.0f;
+    float badge_x = x + w - 74.0f - badge_w;
+
+    const bool can_rename = !item.device_id.empty();
+    float ren_w = zh_ ? 44.0f : 52.0f;
+    float ren_x = badge_x - 8.0f - ren_w;
+    float text_max_w = (can_rename ? ren_x : badge_x) - (x + 54.0f) - 10.0f;
+
+    // 设备名 + 协议/连接副标题
+    draw_text(g, item.name, false, 13.0f, Gdiplus::FontStyleBold,
+              Gdiplus::RectF(x + 54.0f, y + 8.0f, std::max(80.0f, text_max_w), 19.0f),
+              Gdiplus::StringAlignmentNear, p.text_primary);
+    draw_text(g, item.subtitle, false, 11.0f, Gdiplus::FontStyleRegular,
+              Gdiplus::RectF(x + 54.0f, y + 28.0f, std::max(80.0f, text_max_w), 16.0f),
+              Gdiplus::StringAlignmentNear, p.text_secondary);
+
+    // 改名按钮（支持任意中英文自定义名称）
+    if (can_rename) {
+        Gdiplus::RectF rc_ren(ren_x, y + 15.0f, ren_w, 22.0f);
+        bool hov_ren = (hovered_kind_ == TargetKind::RenameDevice && hovered_idx_ == idx);
+        Gdiplus::Color ren_bg = hov_ren
+            ? (dark ? argb(255, 0x353945) : argb(255, 0xE6ECF5))
+            : (dark ? argb(255, 0x292C36) : argb(255, 0xF1F4F9));
+        Gdiplus::Color ren_bd = hov_ren ? cyan : card_bd;
+        Gdiplus::Color ren_fg = hov_ren ? cyan : p.text_secondary;
+        fill_rr(g, rc_ren.X, rc_ren.Y, rc_ren.Width, rc_ren.Height, 7.0f, ren_bg);
+        draw_rr(g, rc_ren.X, rc_ren.Y, rc_ren.Width, rc_ren.Height, 7.0f, ren_bd, 0.9f);
+        draw_text(g, zh_ ? L"改名" : L"Edit", false, 10.8f, Gdiplus::FontStyleRegular,
+                  rc_ren, Gdiplus::StringAlignmentCenter, ren_fg);
+        if (rc_ren.Y + rc_ren.Height > kHeaderH && rc_ren.Y < win_h_dip_ - kFooterH) {
+            targets_.push_back(HitTarget{TargetKind::RenameDevice, idx, rc_ren});
+        }
+    }
+
     fill_rr(g, badge_x, y + 15.0f, badge_w, 22.0f, 11.0f, tag_bg);
     draw_text(g, tag, false, 11.0f, Gdiplus::FontStyleBold,
               Gdiplus::RectF(badge_x, y + 15.0f, badge_w, 22.0f),
@@ -681,8 +705,8 @@ void SetupWindow::render_layered(bool reposition) {
                           Gdiplus::StringAlignmentCenter, p.text_secondary);
                 y += 72.0f;
             } else {
-                for (const auto& item : res_.supported_items) {
-                    draw_device_card(g, item, kPadX, y, content_w, dark, p);
+                for (size_t i = 0; i < res_.supported_items.size(); ++i) {
+                    draw_device_card(g, res_.supported_items[i], i, kPadX, y, content_w, dark, p);
                     y += 60.0f;
                 }
             }
@@ -818,6 +842,12 @@ void SetupWindow::handle_click(const HitTarget& t) {
         case TargetKind::RescanBtn:
             if (!scanning_.load() && !updating_catalog_.load()) {
                 start_async_scan();
+            }
+            break;
+
+        case TargetKind::RenameDevice:
+            if (!scanning_.load() && !updating_catalog_.load()) {
+                open_rename_dialog(t.index);
             }
             break;
 
@@ -1108,6 +1138,469 @@ LRESULT SetupWindow::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+namespace {
+
+constexpr const wchar_t* kRenameDlgClass = L"BatteryLiteRenameDlgWnd";
+constexpr int kRenameEditId = 1001;
+
+enum class RenameHit { None, Close, Reset, Save, Cancel };
+
+struct RenameDlgState {
+    HWND hwnd = nullptr;
+    HWND edit = nullptr;
+    HFONT edit_font = nullptr;
+    HBRUSH edit_bg_brush = nullptr;
+    ui::ThemePalette pal{};
+    float dpi = 1.0f;
+    float w_dip = 420.0f;
+    float h_dip = 204.0f;
+    bool zh = true;
+    bool edit_focused = true;
+    bool tracking_mouse = false;
+    RenameHit hovered = RenameHit::None;
+    RenameHit pressed = RenameHit::None;
+    std::wstring title_text;
+    std::wstring default_name;
+    std::wstring result_text;
+    Gdiplus::RectF rc_close{};
+    Gdiplus::RectF rc_input{};
+    Gdiplus::RectF rc_reset{};
+    Gdiplus::RectF rc_save{};
+    Gdiplus::RectF rc_cancel{};
+    bool done = false;
+    bool accepted = false;
+    bool reset_default = false;
+};
+
+void rename_draw_text(Gdiplus::Graphics& g, const std::wstring& text,
+                      float size_dip, Gdiplus::FontStyle style,
+                      Gdiplus::RectF rect, Gdiplus::StringAlignment align,
+                      Gdiplus::Color col, bool ellipsis = false) {
+    Gdiplus::FontFamily ff(i18n::tr().font_family);
+    Gdiplus::Font font(&ff, size_dip, style, Gdiplus::UnitPixel);
+    Gdiplus::SolidBrush br(col);
+    Gdiplus::StringFormat fmt;
+    fmt.SetAlignment(align);
+    fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    fmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+    fmt.SetTrimming(ellipsis ? Gdiplus::StringTrimmingEllipsisCharacter : Gdiplus::StringTrimmingNone);
+    g.DrawString(text.c_str(), -1, &font, rect, &fmt, &br);
+}
+
+RenameHit rename_hit_test(const RenameDlgState& st, float x_dip, float y_dip) {
+    if (pt_in(x_dip, y_dip, st.rc_close))  return RenameHit::Close;
+    if (pt_in(x_dip, y_dip, st.rc_save))   return RenameHit::Save;
+    if (pt_in(x_dip, y_dip, st.rc_cancel)) return RenameHit::Cancel;
+    if (pt_in(x_dip, y_dip, st.rc_reset))  return RenameHit::Reset;
+    return RenameHit::None;
+}
+
+void rename_paint(HWND hwnd, RenameDlgState& st) {
+    PAINTSTRUCT ps{};
+    HDC hdc = BeginPaint(hwnd, &ps);
+    RECT rc{};
+    GetClientRect(hwnd, &rc);
+    const int cw = std::max(1, static_cast<int>(rc.right - rc.left));
+    const int ch = std::max(1, static_cast<int>(rc.bottom - rc.top));
+
+    HDC mem_dc = CreateCompatibleDC(hdc);
+    HBITMAP bmp = mem_dc ? CreateCompatibleBitmap(hdc, cw, ch) : nullptr;
+    if (!mem_dc || !bmp) {
+        if (bmp) DeleteObject(bmp);
+        if (mem_dc) DeleteDC(mem_dc);
+        EndPaint(hwnd, &ps);
+        return;
+    }
+    HGDIOBJ old_bmp = SelectObject(mem_dc, bmp);
+
+    {
+        Gdiplus::Graphics g(mem_dc);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
+        g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+        g.ScaleTransform(st.dpi, st.dpi);
+
+        const bool dark = st.pal.dark;
+        const float w = st.w_dip;
+        const float h = st.h_dip;
+        const Gdiplus::Color win_bg   = dark ? argb(255, 0x18191D) : argb(255, 0xF5F7FA);
+        const Gdiplus::Color card_bg  = dark ? argb(255, 0x22242B) : argb(255, 0xFFFFFF);
+        const Gdiplus::Color card_bd  = dark ? argb(255, 0x323540) : argb(255, 0xDCE1EB);
+        const Gdiplus::Color divider  = dark ? argb(255, 0x282B33) : argb(255, 0xE4E8F0);
+        const Gdiplus::Color btn_bg   = dark ? argb(255, 0x2A2D36) : argb(255, 0xE8ECF3);
+        const Gdiplus::Color btn_hov  = dark ? argb(255, 0x383C48) : argb(255, 0xDCE1EB);
+        const Gdiplus::Color accent   = st.pal.ring_green;
+        const Gdiplus::Color accent_h = st.pal.ring_green_hi;
+
+        g.Clear(win_bg);
+        draw_rr(g, 0.5f, 0.5f, w - 1.0f, h - 1.0f, 12.0f, st.pal.window_border, 1.0f);
+
+        // ---- 顶部标题栏（与 BatteryLite-Setup 一致风格） ----
+        const float hdr_h = 48.0f;
+        // 左侧圆角铅笔小徽标
+        Gdiplus::Color badge_bg = dark ? argb(42, 0x22C55E) : argb(30, 0x16A34A);
+        fill_rr(g, 18.0f, 12.0f, 24.0f, 24.0f, 7.0f, badge_bg);
+        {
+            Gdiplus::Pen pen(accent, 1.5f);
+            pen.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound, Gdiplus::DashCapFlat);
+            g.DrawLine(&pen, 26.0f, 28.0f, 34.0f, 20.0f);
+            g.DrawLine(&pen, 31.5f, 17.5f, 36.5f, 22.5f);
+            g.DrawLine(&pen, 24.5f, 29.5f, 28.0f, 28.5f);
+        }
+        rename_draw_text(g, st.title_text, 14.5f, Gdiplus::FontStyleBold,
+                         Gdiplus::RectF(50.0f, 10.0f, w - 98.0f, 28.0f),
+                         Gdiplus::StringAlignmentNear, st.pal.text_primary);
+
+        // 右上角圆角关闭按钮
+        if (st.hovered == RenameHit::Close) {
+            fill_rr(g, st.rc_close.X, st.rc_close.Y, st.rc_close.Width, st.rc_close.Height, 7.0f,
+                    dark ? argb(255, 0x3A2428) : argb(255, 0xFDE8E8));
+        }
+        {
+            Gdiplus::Color x_col = (st.hovered == RenameHit::Close) ? st.pal.ring_red : st.pal.text_secondary;
+            Gdiplus::Pen xpen(x_col, 1.6f);
+            xpen.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound, Gdiplus::DashCapFlat);
+            float cx = st.rc_close.X + st.rc_close.Width * 0.5f;
+            float cy = st.rc_close.Y + st.rc_close.Height * 0.5f;
+            g.DrawLine(&xpen, cx - 4.5f, cy - 4.5f, cx + 4.5f, cy + 4.5f);
+            g.DrawLine(&xpen, cx + 4.5f, cy - 4.5f, cx - 4.5f, cy + 4.5f);
+        }
+        {
+            Gdiplus::Pen dpen(divider, 1.0f);
+            g.DrawLine(&dpen, 18.0f, hdr_h, w - 18.0f, hdr_h);
+        }
+
+        // ---- 内容区：原名称 + 圆角输入框容器 + 提示 ----
+        std::wstring orig_lbl = st.zh
+            ? (L"原名称：" + st.default_name)
+            : (L"Original: " + st.default_name);
+        rename_draw_text(g, orig_lbl, 11.8f, Gdiplus::FontStyleRegular,
+                         Gdiplus::RectF(20.0f, 58.0f, w - 40.0f, 20.0f),
+                         Gdiplus::StringAlignmentNear, st.pal.text_secondary, true);
+
+        fill_rr(g, st.rc_input.X, st.rc_input.Y, st.rc_input.Width, st.rc_input.Height, 9.0f, card_bg);
+        draw_rr(g, st.rc_input.X + 0.5f, st.rc_input.Y + 0.5f,
+                st.rc_input.Width - 1.0f, st.rc_input.Height - 1.0f, 9.0f,
+                st.edit_focused ? accent : card_bd, st.edit_focused ? 1.4f : 1.0f);
+
+        std::wstring hint = st.zh
+            ? L"支持中英文（最多 48 字），留空保存即可恢复默认名称"
+            : L"Chinese/English supported (max 48 chars); empty restores default";
+        rename_draw_text(g, hint, 10.8f, Gdiplus::FontStyleRegular,
+                         Gdiplus::RectF(20.0f, 125.0f, w - 40.0f, 18.0f),
+                         Gdiplus::StringAlignmentNear, st.pal.text_offline, true);
+
+        // ---- 底部按钮栏（圆角胶囊风格） ----
+        auto draw_btn = [&](const Gdiplus::RectF& r, const wchar_t* label,
+                            RenameHit kind, bool primary) {
+            bool hov = (st.hovered == kind);
+            Gdiplus::Color bg = primary ? (hov ? accent_h : accent) : (hov ? btn_hov : btn_bg);
+            Gdiplus::Color fg = primary ? argb(255, 0xFFFFFF) : st.pal.text_primary;
+            fill_rr(g, r.X, r.Y, r.Width, r.Height, 8.0f, bg);
+            if (!primary) {
+                draw_rr(g, r.X + 0.5f, r.Y + 0.5f, r.Width - 1.0f, r.Height - 1.0f, 8.0f, card_bd, 1.0f);
+            }
+            rename_draw_text(g, label, 12.2f, primary ? Gdiplus::FontStyleBold : Gdiplus::FontStyleRegular,
+                             r, Gdiplus::StringAlignmentCenter, fg);
+        };
+
+        draw_btn(st.rc_reset,  st.zh ? L"恢复默认" : L"Reset",  RenameHit::Reset,  false);
+        draw_btn(st.rc_cancel, st.zh ? L"取消"     : L"Cancel", RenameHit::Cancel, false);
+        draw_btn(st.rc_save,   st.zh ? L"保存"     : L"Save",   RenameHit::Save,   true);
+    }
+
+    BitBlt(hdc, 0, 0, cw, ch, mem_dc, 0, 0, SRCCOPY);
+    SelectObject(mem_dc, old_bmp);
+    DeleteObject(bmp);
+    DeleteDC(mem_dc);
+    EndPaint(hwnd, &ps);
+}
+
+void trigger_rename_action(RenameDlgState& st, RenameHit act) {
+    if (act == RenameHit::Save) {
+        wchar_t buf[96]{};
+        if (st.edit) GetWindowTextW(st.edit, buf, 96);
+        st.result_text = buf;
+        st.accepted = true;
+        st.done = true;
+    } else if (act == RenameHit::Reset) {
+        st.result_text.clear();
+        st.reset_default = true;
+        st.accepted = true;
+        st.done = true;
+    } else if (act == RenameHit::Cancel || act == RenameHit::Close) {
+        st.accepted = false;
+        st.done = true;
+    }
+}
+
+LRESULT CALLBACK rename_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    auto* st = reinterpret_cast<RenameDlgState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    switch (msg) {
+        case WM_NCCREATE: {
+            auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT:
+            if (st) {
+                rename_paint(hwnd, *st);
+                return 0;
+            }
+            break;
+        case WM_CTLCOLOREDIT:
+            if (st && st->edit_bg_brush) {
+                HDC dc = reinterpret_cast<HDC>(wp);
+                SetTextColor(dc, st->pal.dark ? RGB(245, 245, 247) : RGB(17, 24, 39));
+                SetBkColor(dc, st->pal.dark ? RGB(34, 36, 43) : RGB(255, 255, 255));
+                return reinterpret_cast<LRESULT>(st->edit_bg_brush);
+            }
+            break;
+        case WM_NCHITTEST:
+            if (st) {
+                POINT pt{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+                ScreenToClient(hwnd, &pt);
+                float xd = static_cast<float>(pt.x) / st->dpi;
+                float yd = static_cast<float>(pt.y) / st->dpi;
+                if (yd <= 48.0f && rename_hit_test(*st, xd, yd) == RenameHit::None) {
+                    return HTCAPTION;
+                }
+            }
+            return HTCLIENT;
+        case WM_SETCURSOR:
+            if (st && LOWORD(lp) == HTCLIENT) {
+                POINT pt{};
+                GetCursorPos(&pt);
+                ScreenToClient(hwnd, &pt);
+                float xd = static_cast<float>(pt.x) / st->dpi;
+                float yd = static_cast<float>(pt.y) / st->dpi;
+                if (rename_hit_test(*st, xd, yd) != RenameHit::None) {
+                    SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                    return TRUE;
+                }
+            }
+            break;
+        case WM_MOUSEMOVE:
+            if (st) {
+                if (!st->tracking_mouse) {
+                    TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
+                    TrackMouseEvent(&tme);
+                    st->tracking_mouse = true;
+                }
+                float xd = static_cast<float>(static_cast<short>(LOWORD(lp))) / st->dpi;
+                float yd = static_cast<float>(static_cast<short>(HIWORD(lp))) / st->dpi;
+                RenameHit hit = rename_hit_test(*st, xd, yd);
+                if (hit != st->hovered) {
+                    st->hovered = hit;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            }
+            return 0;
+        case WM_MOUSELEAVE:
+            if (st) {
+                st->tracking_mouse = false;
+                if (st->hovered != RenameHit::None) {
+                    st->hovered = RenameHit::None;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            }
+            return 0;
+        case WM_LBUTTONDOWN:
+            if (st) {
+                float xd = static_cast<float>(static_cast<short>(LOWORD(lp))) / st->dpi;
+                float yd = static_cast<float>(static_cast<short>(HIWORD(lp))) / st->dpi;
+                st->pressed = rename_hit_test(*st, xd, yd);
+                if (st->pressed != RenameHit::None) {
+                    SetCapture(hwnd);
+                } else if (pt_in(xd, yd, st->rc_input) && st->edit) {
+                    SetFocus(st->edit);
+                }
+            }
+            return 0;
+        case WM_LBUTTONUP:
+            if (st) {
+                if (GetCapture() == hwnd) ReleaseCapture();
+                float xd = static_cast<float>(static_cast<short>(LOWORD(lp))) / st->dpi;
+                float yd = static_cast<float>(static_cast<short>(HIWORD(lp))) / st->dpi;
+                RenameHit hit = rename_hit_test(*st, xd, yd);
+                RenameHit prev = st->pressed;
+                st->pressed = RenameHit::None;
+                if (hit != RenameHit::None && hit == prev) {
+                    trigger_rename_action(*st, hit);
+                }
+            }
+            return 0;
+        case WM_COMMAND:
+            if (st && LOWORD(wp) == kRenameEditId) {
+                const WORD code = HIWORD(wp);
+                if (code == EN_SETFOCUS || code == EN_KILLFOCUS) {
+                    st->edit_focused = (code == EN_SETFOCUS);
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            } else if (st && LOWORD(wp) == IDOK) {
+                trigger_rename_action(*st, RenameHit::Save);
+                return 0;
+            } else if (st && LOWORD(wp) == IDCANCEL) {
+                trigger_rename_action(*st, RenameHit::Cancel);
+                return 0;
+            }
+            break;
+        case WM_CLOSE:
+            if (st) trigger_rename_action(*st, RenameHit::Close);
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void apply_modern_card_window_chrome(HWND hwnd, int win_w, int win_h, float dpi) {
+    bool dwm_rounded = false;
+    HMODULE dwm = LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (dwm) {
+        using SetAttrFn = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+        auto fn = reinterpret_cast<SetAttrFn>(
+            reinterpret_cast<void*>(GetProcAddress(dwm, "DwmSetWindowAttribute")));
+        if (fn) {
+            // DWMWA_WINDOW_CORNER_PREFERENCE (33) = DWMWCP_ROUND (2) — Win11 原生圆角与阴影
+            DWORD corner_pref = 2;
+            if (SUCCEEDED(fn(hwnd, 33, &corner_pref, sizeof(corner_pref)))) {
+                dwm_rounded = true;
+            }
+        }
+        FreeLibrary(dwm);
+    }
+    if (!dwm_rounded) {
+        int rad = std::max(8, static_cast<int>(std::lround(12.0f * dpi)));
+        HRGN rgn = CreateRoundRectRgn(0, 0, win_w + 1, win_h + 1, rad * 2, rad * 2);
+        if (rgn) SetWindowRgn(hwnd, rgn, TRUE);
+    }
+}
+
+} // namespace
+
+void SetupWindow::open_rename_dialog(size_t item_idx) {
+    if (!hwnd_ || item_idx >= res_.supported_items.size()) return;
+    const auto& item = res_.supported_items[item_idx];
+    if (item.device_id.empty()) return;
+
+    static bool cls_registered = false;
+    if (!cls_registered) {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.style = CS_HREDRAW | CS_VREDRAW | CS_DROPSHADOW;
+        wc.lpfnWndProc = &rename_dlg_proc;
+        wc.hInstance = hinst_;
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.lpszClassName = kRenameDlgClass;
+        RegisterClassExW(&wc);
+        cls_registered = true;
+    }
+
+    RenameDlgState st;
+    st.pal = ui::current_palette();
+    st.dpi = dpi_scale_;
+    st.zh = zh_;
+    st.w_dip = 420.0f;
+    st.h_dip = 204.0f;
+    st.title_text = zh_ ? L"自定义设备显示名称" : L"Rename Device";
+    st.default_name = item.default_name;
+    st.edit_bg_brush = CreateSolidBrush(st.pal.dark ? RGB(34, 36, 43) : RGB(255, 255, 255));
+
+    st.rc_close  = Gdiplus::RectF(st.w_dip - 42.0f, 10.0f, 28.0f, 28.0f);
+    st.rc_input  = Gdiplus::RectF(20.0f, 84.0f, st.w_dip - 40.0f, 36.0f);
+    st.rc_reset  = Gdiplus::RectF(20.0f, 156.0f, 88.0f, 32.0f);
+    st.rc_cancel = Gdiplus::RectF(st.w_dip - 188.0f, 156.0f, 78.0f, 32.0f);
+    st.rc_save   = Gdiplus::RectF(st.w_dip - 100.0f, 156.0f, 80.0f, 32.0f);
+
+    const float sc = dpi_scale_;
+    auto px = [sc](float dip) { return std::max(1, static_cast<int>(std::lround(dip * sc))); };
+    const int win_w = px(st.w_dip);
+    const int win_h = px(st.h_dip);
+
+    RECT parent_rc{};
+    GetWindowRect(hwnd_, &parent_rc);
+    const int x = parent_rc.left + ((parent_rc.right - parent_rc.left) - win_w) / 2;
+    const int y = parent_rc.top + ((parent_rc.bottom - parent_rc.top) - win_h) / 2;
+
+    HWND dlg = CreateWindowExW(
+        WS_EX_TOOLWINDOW, kRenameDlgClass, st.title_text.c_str(),
+        WS_POPUP | WS_CLIPCHILDREN | WS_VISIBLE,
+        x, y, win_w, win_h, hwnd_, nullptr, hinst_, &st);
+    if (!dlg) {
+        if (st.edit_bg_brush) DeleteObject(st.edit_bg_brush);
+        return;
+    }
+    st.hwnd = dlg;
+    apply_modern_card_window_chrome(dlg, win_w, win_h, sc);
+
+    st.edit_font = CreateFontW(
+        -px(13.5f), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, i18n::tr().font_family);
+
+    // 嵌于 GDI+ 圆角容器内部的无边框原生 EDIT（保留完整中文输入法、选区、快捷键体验）
+    st.edit = CreateWindowExW(
+        0, L"EDIT", item.name.c_str(),
+        WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+        px(st.rc_input.X + 11.0f), px(st.rc_input.Y + 9.0f),
+        px(st.rc_input.Width - 22.0f), px(19.0f),
+        dlg, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kRenameEditId)), hinst_, nullptr);
+
+    if (st.edit_font && st.edit) {
+        SendMessageW(st.edit, WM_SETFONT, reinterpret_cast<WPARAM>(st.edit_font), TRUE);
+    }
+    if (st.edit) {
+        SendMessageW(st.edit, EM_SETLIMITTEXT, 48, 0);
+        SendMessageW(st.edit, EM_SETSEL, 0, -1);
+    }
+
+    EnableWindow(hwnd_, FALSE);
+    SetForegroundWindow(dlg);
+    if (st.edit) SetFocus(st.edit);
+    InvalidateRect(dlg, nullptr, FALSE);
+
+    MSG msg{};
+    while (!st.done && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (msg.message == WM_KEYDOWN) {
+            if (msg.wParam == VK_RETURN) {
+                trigger_rename_action(st, RenameHit::Save);
+                continue;
+            }
+            if (msg.wParam == VK_ESCAPE) {
+                trigger_rename_action(st, RenameHit::Cancel);
+                continue;
+            }
+            if (msg.wParam == 'A' && (GetKeyState(VK_CONTROL) & 0x8000) != 0 && st.edit) {
+                SendMessageW(st.edit, EM_SETSEL, 0, -1);
+                continue;
+            }
+        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    EnableWindow(hwnd_, TRUE);
+    DestroyWindow(dlg);
+    SetForegroundWindow(hwnd_);
+
+    if (st.edit_font) DeleteObject(st.edit_font);
+    if (st.edit_bg_brush) DeleteObject(st.edit_bg_brush);
+
+    if (st.accepted) {
+        std::wstring next = st.reset_default ? L"" : st.result_text;
+        if (rename_supported_item(res_, item_idx, next, zh_)) {
+            update_notice_ok_ = true;
+            update_notice_text_ = zh_
+                ? (res_.notified_running_app ? L"设备名称已更新并热重载主程序" : L"设备名称已保存到本机配置")
+                : (res_.notified_running_app ? L"Device renamed & synced to tray" : L"Device name saved to config");
+            update_notice_until_ = GetTickCount() + 4500;
+            SetTimer(hwnd_, kTimerUpdateNotice, 4600, nullptr);
+        }
+        render_layered(false);
+    }
 }
 
 } // namespace bl::setup

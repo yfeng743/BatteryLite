@@ -1,5 +1,24 @@
 # Changelog
 
+## [v1.2.0] - 2026-12-30
+
+- **硬件安全红线全面加固 & 防变砖 / 防断联机制**：
+  - 移除存在 Actions ATS28xx ADFU 变砖风险的 `10D6` 通配规则；远程热更新沙箱与 Setup 扫描器全链路拦截 `10D6`、罗技 USB 摄像头（`046D:0800..09FF`）、迈从充电底座（`3837:6008`）、LeadJoy 待机态（`4131:8008`）、Razer Wolverine V3 Pro（`1532:0A4C/0A59`）、主板 RGB（`2F4C`）及 `LampArray` / DFU 设备。
+  - 通用 CompX 兜底规则严格锁定 `in_len=17 && out_len=17`，`0D8C` 收窄至 `0D8C:0343` + `product_contains=MCHOSE`；`3554:FA09` 增加零写入 `GetFeature(0x06)` 分类，避免误写 KZZI / iLovbee 键盘导致连击断联。
+  - 新增 **每设备轮询节流、热插拔静默期与失败退避门控**（保护 Razer BlackShark V3/V3 Pro、HyperX Stinger 2、Razer Barracuda X 2022 等射频敏感耳机不断联/不静音）。
+  - 新增 **2.4G 键盘休眠防唤醒门控（`KeyboardActivityGate`）**：仅按需监听 Win32 `RAWINPUT` 头部时间戳（绝不读取任何按键内容），键盘静默 30 秒以上自动跳过主动查询并保留缓存电量，避免唤醒键盘 RGB 或阻止系统息屏。
+- **底层传输与 14 类既有协议深度修复**：
+  - `HidDevice` 新增 `open_features_only()`（`dwDesiredAccess=0`）、`get_input_report()`、`set_output_report()`、`set/get_feature_len()`，并修复容器 ID 哈希去除 `&colXX`；单轮询仅执行一次 HID 枚举，支持双角色接收器（如 ASUS Omni `0B05:1ACE` 键+鼠独立呈现）。
+  - 修复并升级 **罗技 Centurion**（G522 / PRO X 2 / PRO X 3 / ASTRO A20 X / G325 / G321 / Astro A50 全系）、**罗技 HID++ 2.0/1.0**（拆集合配对 + 槽位 `1..6` + `0x1001`/`0x1F20` + G535 `000C`）、**华硕 ROG**（鼠标偏移修正 + Omni/SpeedNova + Cetra Open + Strix Go 2.4）、**雷蛇 90B & PA 耳机**（`access=0` 突破独占 + `tx_id 0x9F/0x08` + CRC 校验 + BlackShark V2 Pro 2023 / Barracuda Pro / Barracuda X 2022 / Kraken V4 Pro）、**迈从 MCHOSE V3 / GLW / 反码 / BY 20B**、**赛睿 Nova 7 充电反转 Bug / Aerox 3 Gen 2 / Nova Elite / GameBuds**、**HyperX Alpha / Cloud III / Flight 2 纯被动 / Stinger Core**、**海盗船 Bragi 充电与 VOID 断联校验**、**索尼 INZONE H9 II (`0x06`) & DS4 无线适配器**、**飞智 Vader 5 Pro 10 格步进**、**盖世小鸡 `FFF0`/`FF7A`**、**北通密文**、**漫步者 HECATE & C-Media**、**VAXEE / ENDORFY / 水月雨 GM01 Pro / Incott / Keychron `D028`/`D038` / WLMouse / Ninjutso Sora V2 / AJAZZ AJ179 V2 / XIBERIA T7 GT / EVision** 等 14 大类既有协议。
+- **大规模新协议与新设备类型扩展（规则库 224 条 → 329 条，按需 HID 引擎 23 套 → 57 套）**：
+  - **14 套高复用共享 HID 引擎**：新增 `beken_passive`（Attack Shark / 英菲克 / Delux 等 38+ 款国产零写入被动鼠标）、`airoha_race`（Audeze Maxwell 1/2 / AKG N9 / Skullcandy PLYR / ENDORFY Viro / Turtle Beach Stealth 500）、`compx_split`（Endgame Gear XM2we / iRocks / 达尔优 / 红龙）、`logitech_centurion`、`eightbitdo`（八位堂全系手柄与复古键盘）、`bigbigwon_a5`（墨将 / MOJHON）、`nordic_a1`（Waizowl / Darmoshark / Keychron Nordic）、`pmo_rdr`（PMO Wave 75 / WOB Aurora 80 / Zen 65）、`hid_passive`（WOB Rainy75 V2 / Incott 等零写入被动设备）、`atk_bitmouse` & `atk_holtek`（ATK / VXE / MADLIONS 新款）、`jbl_quantum`、`jabra_gnp`、`sxs_w910`。
+  - **17 套大牌独立 HID & 零写入原生引擎**：新增 **Finalmouse ULX / Starlight X**、**ZOWIE DW / U2**、**Delux M800 Ultra**、**A4Tech Bloody**、**SinoWealth `258A:002F`**、**Glorious Model I 2 & Model O/D 全系**、**Sony PULSE 3D & PlayStation Link**、**Alienware AW920H / AW610M / Pro 键盘**、**EPOS H3PRO**、**Poly BT600**、**ROCCAT Syn Max Air / Kone Pro Air**、**漫步者 EDIFIER Halo / Evo Space**、**Logitech G735**、**Apple Magic Keyboard 蓝牙零写入 `0x90`**、**Lenovo Legion Go 左右手柄**，以及 Cooler Master / NZXT / MSI / NuPhy / Semico / 小米 / 雷神 / Hitscan / EVGA 等 Tier-1 声明式规则。
+  - **原生 USB / HID UPS 不间断电源支持**：纯 Win32 `GUID_DEVICE_BATTERY` + `BATTERY_IS_SHORT_TERM` 直读外置 UPS 电量与充放电状态，严格排除笔记本内置电池。
+  - **经典蓝牙 RFCOMM 耳机 1% 精准电量增强（6 大品牌，零静态 DLL）**：动态按需加载 `System32\ws2_32.dll`，按 5 分钟节流直读已连接耳机精准电量并与现有蓝牙卡片无缝合并（零重复卡片），支持 **OPPO / 一加 / 真我 HeyMelody（如 OPPO Enco 系列）**、**华为 FreeBuds**、**三星 Galaxy Buds（零写入被动）**、**Sony WH/WF-1000XM3~5（严格按 SDP UUID 隔离 V1/V2，严禁向 V1 发 `0x22`）**、**Anker Soundcore**、**Nothing Ear / CMF Buds**。
+  - **通用蓝牙 / XInput / BLE 增强版升级**：通用蓝牙补齐 `System.Devices.ChargingState` 充电状态、ZMK 分体键盘多电池特征与全适配器枚举；XInput 通过动态序号 `108` 自动过滤蓝牙 Xbox 手柄消除重复卡片；BLE 增强版修复 Apple Continuity（AirPods / Beats）5 处解析 Bug 并新增 **Google Fast Pair BLE（`0xFE2C`）** 被动广播解析。
+- **交互与 UI 体验升级**：
+  - **Setup 自定义设备显示名 + 现代化圆角改名弹窗**：支持在 `BatteryLite-Setup` 中为任意设备自定义中英文显示名（写入 `[alias]` 并热重载主程序，离线设备同步刷新）；改名弹窗重构为与 BatteryLite / BatteryLite-Setup 一致的无边框 GDI+ 圆角深浅色卡片，内嵌原生无边框输入框保留完整中文输入法与 `Enter`/`Esc`/`Ctrl+A` 快捷键体验。
+
 ## [v1.1.1] - 2026-12-29
 
 - **修复雷柏 Rapoo 2.4G（VT3s Max / VT3 Max / VT3s Pro V2 / VT7 / VT9 / MT560 等）无法识别与漏检问题**：

@@ -14,9 +14,9 @@ namespace bl::setup {
 namespace {
 
 constexpr size_t kMinCatalogBytes = 1024;
-constexpr size_t kMaxCatalogBytes = 256 * 1024;
+constexpr size_t kMaxCatalogBytes = 512 * 1024;
 constexpr size_t kMinValidRules   = 50;
-constexpr size_t kMaxValidRules   = 1000;
+constexpr size_t kMaxValidRules   = 2000;
 
 #ifndef LOAD_LIBRARY_SEARCH_SYSTEM32
 #define LOAD_LIBRARY_SEARCH_SYSTEM32 0x00000800
@@ -166,11 +166,21 @@ bool https_get_text(const WinHttpApi& api, const wchar_t* host, const wchar_t* p
 
 bool is_allowed_remote_engine(const std::string& eng) {
     static constexpr const char* kAllowed[] = {
-        "rawm", "builtin_rawm", "hid_std_batt", "hidpp20", "razer", "razer_headset",
-        "gamesir_24g", "betop_24g", "sony_pad", "sony_inzone", "mchose_v3", "mchose_legacy",
-        "bytech_mouse", "bytech_8k", "rapoo_24g", "leadjoy_zhiwan", "asus_rog",
-        "steelseries_mouse", "steelseries_headset", "hyperx_headset", "corsair_headset",
-        "switch_pro", "hid_query", "hid_feature",
+        "rawm", "builtin_rawm", "hid_std_batt", "hidpp20", "logitech_centurion",
+        "razer", "razer_headset", "gamesir_24g", "betop_24g", "flydigi_24g",
+        "cmedia_headset", "hecate_headset", "sony_pad", "sony_inzone",
+        "mchose_v3", "mchose_legacy", "bytech_mouse", "bytech_8k", "rapoo_24g",
+        "leadjoy_zhiwan", "asus_rog", "steelseries_mouse", "steelseries_headset",
+        "hyperx_headset", "corsair_headset", "switch_pro",
+        "hid_query", "hid_feature", "hid_passive",
+        "beken_passive", "airoha_race", "compx_split", "eightbitdo",
+        "bigbigwon_a5", "nordic_a1", "pmo_rdr", "atk_bitmouse", "atk_holtek",
+        "jbl_quantum", "jabra_gnp", "sxs_w910",
+        "finalmouse_ulx", "zowie_dw", "delux_m800", "a4tech_bloody",
+        "sinowealth_05", "sony_pulse_3d", "ps_link", "alienware_aw920h",
+        "epos_h3pro", "poly_bt600", "roccat_syn", "edifier_halo",
+        "logitech_g735", "apple_magic_hid", "legion_go_hid",
+        "glorious_i2_passive", "razer_pa_headset",
     };
     for (const char* a : kAllowed) {
         if (eng == a) return true;
@@ -193,25 +203,43 @@ bool is_safe_remote_rule(const DeviceProtocolRule& r) {
         return false;
     }
 
-    // 禁止远端注入高危设备写入（LiteEMF 待机休眠 PID / 雷柏 24AE Feature 通道）
+    // 禁止远端注入高危设备写入：
+    // - 4131:8008 (LiteEMF 待机休眠 PID)
+    // - 24AE Feature (雷柏 Feature 0x2B 变砖红线)
+    // - 10D6 (Actions ATS28xx FF90 写 0x55 触发 ADFU 变砖红线)
+    // - 046D:0800..09FF (罗技 USB 摄像头死锁红线)
+    // - 3837:6008 (迈从 V9 充电底座)
     if (r.vid == 0x4131 && r.pid == 0x8008) return false;
     if (r.vid == 0x24AE && r.engine == "hid_feature") return false;
+    if (r.vid == 0x10D6) return false;
+    if (r.vid == 0x3837 && r.pid == 0x6008) return false;
+    if (r.vid == 0x046D) {
+        if (r.pid >= 0x0800 && r.pid <= 0x09FF) return false;
+        if (r.pid == 0 && (r.pid_min != 0 || r.pid_max != 0) &&
+            r.pid_min <= 0x09FF && r.pid_max >= 0x0800) {
+            return false;
+        }
+    }
 
-    // 严禁远端注入任意 vid=0000 泛写规则：仅放行严格只读 CompX 08 04 兜底
+    // 严禁远端注入任意 vid=0000 泛写规则：仅放行严格限定 17B 的只读 CompX 08 04 兜底
     if (r.vid == 0) {
         bool is_safe_compx = (r.engine == "hid_query" && r.checksum == "compx" &&
                               r.usage_page == 0xFF02 && r.usage == 0x0002 &&
+                              r.req_in_len == 17 && r.req_out_len == 17 &&
                               r.tx_bytes.size() >= 2 && r.tx_bytes[0] == 0x08 && r.tx_bytes[1] == 0x04);
         if (!is_safe_compx) return false;
     }
 
-    // 通用声明式写读规则必须明确限定 UsagePage，且对非厂商通道强制要求精确 PID（杜绝泛写系统 HID）
+    // 通用声明式规则必须明确限定 UsagePage，且对非厂商通道强制要求精确 PID（杜绝泛写系统 HID）
     if (r.engine == "hid_query" || r.engine == "hid_feature") {
         if (r.usage_page == 0) return false;
         const bool is_vendor_up = (r.usage_page >= 0xFF00) || ((r.usage_page & 0x00FFu) == 0x00FFu);
         if (!is_vendor_up && r.pid == 0 && (r.pid_min == 0 || r.pid_max == 0 || r.pid_max < r.pid_min)) {
             return false;
         }
+    }
+    if (r.engine == "hid_passive") {
+        if (r.usage_page == 0 || r.vid == 0) return false;
     }
     return true;
 }

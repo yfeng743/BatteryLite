@@ -24,12 +24,17 @@ echo [1/4] Building BatteryLite.exe (Standard pure-Win32 ultra-light edition + P
     src\core\no_demangle.cpp ^
     src\core\config.cpp ^
     src\core\hid_transport.cpp ^
+    src\core\keyboard_activity.cpp ^
     src\core\protocol_engines.cpp ^
+    src\core\protocol_engines_ext.cpp ^
+    src\core\protocol_engines_tier3.cpp ^
     src\core\monitor.cpp ^
     src\providers\registry.cpp ^
     src\providers\bluetooth_provider.cpp ^
+    src\providers\bt_rfcomm.cpp ^
     src\providers\config_hid_provider.cpp ^
     src\providers\xinput_provider.cpp ^
+    src\providers\ups_provider.cpp ^
     src\ui\theme.cpp ^
     src\ui\tray_icon.cpp ^
     src\ui\context_menu.cpp ^
@@ -57,8 +62,12 @@ echo [2/4] Building BatteryLite-Setup.exe (Standard GUI setup wizard)...
     src\core\config.cpp ^
     src\core\hid_transport.cpp ^
     src\core\protocol_engines.cpp ^
+    src\core\protocol_engines_ext.cpp ^
+    src\core\protocol_engines_tier3.cpp ^
     src\providers\bluetooth_provider.cpp ^
+    src\providers\bt_rfcomm.cpp ^
     src\providers\xinput_provider.cpp ^
+    src\providers\ups_provider.cpp ^
     -static -Wl,--gc-sections ^
     -lgdiplus -lhid -lsetupapi -lcfgmgr32 -lbluetoothapis -lshell32 -luser32 -lgdi32 -ladvapi32 ^
     -o build\BatteryLite-Setup.exe
@@ -77,12 +86,17 @@ echo [3/4] Building BatteryLite-BLE.exe (Path 3 XInput + Path 1 BLE Side-Channel
     src\core\no_demangle.cpp ^
     src\core\config.cpp ^
     src\core\hid_transport.cpp ^
+    src\core\keyboard_activity.cpp ^
     src\core\protocol_engines.cpp ^
+    src\core\protocol_engines_ext.cpp ^
+    src\core\protocol_engines_tier3.cpp ^
     src\core\monitor.cpp ^
     src\providers\registry.cpp ^
     src\providers\bluetooth_provider.cpp ^
+    src\providers\bt_rfcomm.cpp ^
     src\providers\config_hid_provider.cpp ^
     src\providers\xinput_provider.cpp ^
+    src\providers\ups_provider.cpp ^
     src\providers\ble_sidechannel_provider.cpp ^
     src\ui\theme.cpp ^
     src\ui\tray_icon.cpp ^
@@ -111,8 +125,12 @@ echo [4/4] Building BatteryLite-Setup-BLE.exe (BLE Side-Channel GUI setup wizard
     src\core\config.cpp ^
     src\core\hid_transport.cpp ^
     src\core\protocol_engines.cpp ^
+    src\core\protocol_engines_ext.cpp ^
+    src\core\protocol_engines_tier3.cpp ^
     src\providers\bluetooth_provider.cpp ^
+    src\providers\bt_rfcomm.cpp ^
     src\providers\xinput_provider.cpp ^
+    src\providers\ups_provider.cpp ^
     src\providers\ble_sidechannel_provider.cpp ^
     -static -Wl,--gc-sections ^
     -lgdiplus -lhid -lsetupapi -lcfgmgr32 -lbluetoothapis -lshell32 -lole32 -luser32 -lgdi32 -ladvapi32 ^

@@ -1,4 +1,5 @@
 #include "providers/bluetooth_provider.hpp"
+#include "providers/bt_rfcomm.hpp"
 
 #include <algorithm>
 #include <bluetoothapis.h>
@@ -16,6 +17,10 @@ namespace {
 
 constexpr DEVPROPKEY kPkeyBtBattery = {
     {0x104EA319, 0x6EE2, 0x4701, {0xBD, 0x47, 0x8D, 0xDB, 0xF4, 0x25, 0xBB, 0xE5}}, 2};
+constexpr DEVPROPKEY kPkeyBtBatteryLife = {
+    {0x49CD1F76, 0x5626, 0x4B17, {0xA4, 0xE8, 0x18, 0xB4, 0xAA, 0x1A, 0x22, 0x13}}, 10};
+constexpr DEVPROPKEY kPkeyBtChargingState = {
+    {0x49CD1F76, 0x5626, 0x4B17, {0xA4, 0xE8, 0x18, 0xB4, 0xAA, 0x1A, 0x22, 0x13}}, 11};
 constexpr DEVPROPKEY kPkeyBtAddress = {
     {0x2BD67D8B, 0x8BEB, 0x48D5, {0x87, 0xE0, 0x6C, 0xDA, 0x34, 0x28, 0x04, 0x0A}}, 1};
 constexpr DEVPROPKEY kPkeyIsConnected = {
@@ -87,7 +92,7 @@ std::string extract_mac_from_instance_id(const std::wstring& inst) {
             char next = (start + 12 < u.size()) ? u[start + 12] : '_';
             if ((prev == '&' || prev == '_') && (next == '_' || next == '\\' || next == '\0')) {
                 std::string cand = u.substr(start, 12);
-                if (cand != "000000000000" && cand != "0000111E0000") {
+                if (cand != "000000000000" && cand != "0000111E0000" && cand != "00805F9B34FB") {
                     return cand;
                 }
             }
@@ -113,11 +118,23 @@ std::wstring read_dev_string(HDEVINFO info, SP_DEVINFO_DATA* data, const DEVPROP
 
 std::optional<uint8_t> read_dev_byte(HDEVINFO info, SP_DEVINFO_DATA* data, const DEVPROPKEY& key) {
     DEVPROPTYPE type = 0;
-    BYTE val = 0;
+    BYTE raw[4]{};
     DWORD needed = 0;
-    if (SetupDiGetDevicePropertyW(info, data, &key, &type, &val, sizeof(val), &needed, 0) &&
-        type == DEVPROP_TYPE_BYTE) {
-        return val;
+    if (!SetupDiGetDevicePropertyW(info, data, &key, &type, raw, sizeof(raw), &needed, 0)) {
+        return std::nullopt;
+    }
+    if (type == DEVPROP_TYPE_BYTE && needed >= 1) {
+        return raw[0];
+    }
+    if ((type == DEVPROP_TYPE_UINT32 || type == DEVPROP_TYPE_INT32) && needed >= 4) {
+        uint32_t v = static_cast<uint32_t>(raw[0]) |
+                     (static_cast<uint32_t>(raw[1]) << 8) |
+                     (static_cast<uint32_t>(raw[2]) << 16) |
+                     (static_cast<uint32_t>(raw[3]) << 24);
+        if (v <= 255) return static_cast<uint8_t>(v);
+    }
+    if (type == DEVPROP_TYPE_BOOLEAN && needed >= 1) {
+        return (raw[0] != 0) ? 1u : 0u;
     }
     return std::nullopt;
 }
@@ -196,13 +213,24 @@ std::wstring clean_bt_name(std::wstring name) {
         L" Hands-Free",
         L" Stereo",
         L" Avrcp Transport",
+        L" A2DP Transport",
         L" Battery Service",
+        L" 免提音频",
+        L" 免提",
+        L" Avrcp 传输",
+        L" A2DP 传输",
+        L" 音频传输",
+        L" 立体声",
+        L" 服务",
     };
     for (const auto* sfx : kSuffixes) {
         size_t pos = name.find(sfx);
         if (pos != std::wstring::npos && pos > 0) {
             name.resize(pos);
         }
+    }
+    while (!name.empty() && std::iswspace(name.back())) {
+        name.pop_back();
     }
     return name;
 }
@@ -220,7 +248,9 @@ std::optional<uint8_t> read_ble_gatt_battery_level(const std::wstring& iface_pat
         return std::nullopt;
     }
 
-    std::optional<uint8_t> percent;
+    // 遍历全部 0x2A19 特征（兼容 ZMK 分体键盘左右双电池：忽略离线 0% 半边，取非零最小值）
+    std::optional<uint8_t> min_nonzero;
+    bool saw_zero = false;
     USHORT char_count = 0;
     HRESULT hr = BluetoothGATTGetCharacteristics(
         h, nullptr, 0, nullptr, &char_count, BLUETOOTH_GATT_FLAG_NONE);
@@ -251,17 +281,25 @@ std::optional<uint8_t> read_ble_gatt_battery_level(const std::wstring& iface_pat
                                 h, const_cast<PBTH_LE_GATT_CHARACTERISTIC>(&ch),
                                 val_size, val, nullptr, flags)) &&
                             val->DataSize >= 1 && val->Data[0] <= 100) {
-                            percent = val->Data[0];
+                            uint8_t pct = val->Data[0];
+                            if (pct > 0) {
+                                if (!min_nonzero.has_value() || pct < *min_nonzero) {
+                                    min_nonzero = pct;
+                                }
+                            } else {
+                                saw_zero = true;
+                            }
                         }
                     }
-                    break;
                 }
             }
         }
     }
 
     CloseHandle(h);
-    return percent;
+    if (min_nonzero.has_value()) return min_nonzero;
+    if (saw_zero) return static_cast<uint8_t>(0);
+    return std::nullopt;
 }
 
 struct BtRadioRecord {
@@ -276,60 +314,109 @@ struct AggregatedBt {
     std::wstring name;
     std::wstring sample_inst;
     std::optional<uint8_t> percent;
+    bool charging = false;
     bool connected = false;
     ULONG cod = 0;
     bool from_ble_gatt = false;
+    bool is_sony_vid = false;
+    std::vector<std::string> service_uuids;
 };
+
+uint64_t parse_bt_mac_u64(const std::string& hex12) {
+    if (hex12.size() != 12) return 0;
+    uint64_t val = 0;
+    for (char c : hex12) {
+        uint8_t d = 0;
+        if (c >= '0' && c <= '9') d = static_cast<uint8_t>(c - '0');
+        else if (c >= 'A' && c <= 'F') d = static_cast<uint8_t>(c - 'A' + 10);
+        else if (c >= 'a' && c <= 'f') d = static_cast<uint8_t>(c - 'a' + 10);
+        else return 0;
+        val = (val << 4) | d;
+    }
+    return val;
+}
+
+std::string extract_bt_service_uuid(const std::wstring& inst_id) {
+    std::string u = to_upper_ascii(wide_to_utf8(inst_id));
+    constexpr const char* kPrefix = "BTHENUM\\{";
+    if (u.rfind(kPrefix, 0) != 0) return {};
+    if (u.size() < 9 + 36 || u[9 + 36] != '}') return {};
+    return u.substr(9, 36);
+}
 
 } // namespace
 
 std::vector<DeviceBattery> BluetoothProvider::poll(bool verbose) {
-    // 1. 通过 Win32 原生 BluetoothFindFirstRadio + BluetoothFindFirstDevice + BluetoothGetDeviceInfo
-    //    每次轮询主动拉取最新实时连接状态（避免缓存旧状态导致“后开机仍显示离线”）
+    // 1. 遍历全部蓝牙适配器（不仅首个 Radio），每次轮询主动拉取最新实时连接状态
     std::unordered_map<std::string, BtRadioRecord> radio_by_mac;
     std::unordered_map<std::wstring, BtRadioRecord> radio_by_name;
     {
+        std::vector<HANDLE> radios;
         HANDLE h_radio = nullptr;
         BLUETOOTH_FIND_RADIO_PARAMS rparams{sizeof(BLUETOOTH_FIND_RADIO_PARAMS)};
         HBLUETOOTH_RADIO_FIND rfind = BluetoothFindFirstRadio(&rparams, &h_radio);
-        if (rfind) BluetoothFindRadioClose(rfind);
-
-        BLUETOOTH_DEVICE_SEARCH_PARAMS sp{};
-        sp.dwSize = sizeof(sp);
-        sp.fReturnAuthenticated = TRUE;
-        sp.fReturnRemembered = TRUE;
-        sp.fReturnConnected = TRUE;
-        sp.fReturnUnknown = FALSE;
-        sp.fIssueInquiry = FALSE;
-        sp.cTimeoutMultiplier = 0;
-        sp.hRadio = h_radio;
-
-        BLUETOOTH_DEVICE_INFO btdi{};
-        btdi.dwSize = sizeof(btdi);
-        HBLUETOOTH_DEVICE_FIND hfind = BluetoothFindFirstDevice(&sp, &btdi);
-        if (hfind) {
+        if (rfind) {
             do {
-                // 强制刷新单个设备的实时连接状态
-                BluetoothGetDeviceInfo(h_radio, &btdi);
-
-                std::string mac = format_bt_mac(btdi.Address);
-                BtRadioRecord rec;
-                rec.name = btdi.szName;
-                rec.connected = (btdi.fConnected != FALSE);
-                rec.cod = btdi.ulClassofDevice;
-                if (verbose) {
-                    std::printf("[Bluetooth/Radio] MAC=%s name=%s connected=%d cod=0x%06lx\n",
-                                mac.c_str(), wide_to_utf8(rec.name).c_str(),
-                                rec.connected ? 1 : 0, rec.cod);
-                }
-                if (!rec.name.empty()) {
-                    radio_by_name[to_lower_w(rec.name)] = rec;
-                }
-                radio_by_mac[mac] = std::move(rec);
-            } while (BluetoothFindNextDevice(hfind, &btdi));
-            BluetoothFindDeviceClose(hfind);
+                if (h_radio) radios.push_back(h_radio);
+                h_radio = nullptr;
+            } while (BluetoothFindNextRadio(rfind, &h_radio));
+            BluetoothFindRadioClose(rfind);
         }
-        if (h_radio) CloseHandle(h_radio);
+        if (radios.empty()) {
+            radios.push_back(nullptr);
+        }
+
+        for (HANDLE hr_dev : radios) {
+            BLUETOOTH_DEVICE_SEARCH_PARAMS sp{};
+            sp.dwSize = sizeof(sp);
+            sp.fReturnAuthenticated = TRUE;
+            sp.fReturnRemembered = TRUE;
+            sp.fReturnConnected = TRUE;
+            sp.fReturnUnknown = FALSE;
+            sp.fIssueInquiry = FALSE;
+            sp.cTimeoutMultiplier = 0;
+            sp.hRadio = hr_dev;
+
+            BLUETOOTH_DEVICE_INFO btdi{};
+            btdi.dwSize = sizeof(btdi);
+            HBLUETOOTH_DEVICE_FIND hfind = BluetoothFindFirstDevice(&sp, &btdi);
+            if (hfind) {
+                do {
+                    BluetoothGetDeviceInfo(hr_dev, &btdi);
+
+                    std::string mac = format_bt_mac(btdi.Address);
+                    BtRadioRecord rec;
+                    rec.name = btdi.szName;
+                    rec.connected = (btdi.fConnected != FALSE);
+                    rec.cod = btdi.ulClassofDevice;
+                    if (verbose) {
+                        std::printf("[Bluetooth/Radio] MAC=%s name=%s connected=%d cod=0x%06lx\n",
+                                    mac.c_str(), wide_to_utf8(rec.name).c_str(),
+                                    rec.connected ? 1 : 0, rec.cod);
+                    }
+                    auto it_m = radio_by_mac.find(mac);
+                    if (it_m == radio_by_mac.end()) {
+                        radio_by_mac[mac] = rec;
+                    } else {
+                        it_m->second.connected = it_m->second.connected || rec.connected;
+                        if (it_m->second.name.empty() && !rec.name.empty()) it_m->second.name = rec.name;
+                        if (it_m->second.cod == 0 && rec.cod != 0) it_m->second.cod = rec.cod;
+                    }
+                    if (!rec.name.empty()) {
+                        std::wstring lk = to_lower_w(rec.name);
+                        auto it_n = radio_by_name.find(lk);
+                        if (it_n == radio_by_name.end()) {
+                            radio_by_name[lk] = rec;
+                        } else {
+                            it_n->second.connected = it_n->second.connected || rec.connected;
+                            if (it_n->second.cod == 0 && rec.cod != 0) it_n->second.cod = rec.cod;
+                        }
+                    }
+                } while (BluetoothFindNextDevice(hfind, &btdi));
+                BluetoothFindDeviceClose(hfind);
+            }
+            if (hr_dev) CloseHandle(hr_dev);
+        }
     }
 
     // 2. 扫描 BTHENUM / BTHLE / BTHLEDEVICE 全部节点（不限 Class，捕获挂在 System 分类的 HFP 电量！）
@@ -354,6 +441,10 @@ std::vector<DeviceBattery> BluetoothProvider::poll(bool verbose) {
             std::wstring inst_id(inst_buf);
 
             auto bat = read_dev_byte(dev_info, &dev_data, kPkeyBtBattery);
+            if (!bat.has_value()) {
+                bat = read_dev_byte(dev_info, &dev_data, kPkeyBtBatteryLife);
+            }
+            auto chg_state = read_dev_byte(dev_info, &dev_data, kPkeyBtChargingState);
             auto is_conn = read_dev_bool(dev_info, &dev_data, kPkeyIsConnected);
             std::wstring bt_addr_w = read_dev_string(dev_info, &dev_data, kPkeyBtAddress);
             std::string mac = bt_addr_w.empty()
@@ -365,6 +456,18 @@ std::vector<DeviceBattery> BluetoothProvider::poll(bool verbose) {
             if (agg.id.empty()) agg.id = "bt:" + ckey;
             if (!mac.empty() && agg.mac.empty()) agg.mac = mac;
             if (is_conn.value_or(false)) agg.connected = true;
+            if (chg_state.has_value() && *chg_state == 1) agg.charging = true;
+            {
+                std::string svc_uuid = extract_bt_service_uuid(inst_id);
+                if (!svc_uuid.empty() &&
+                    std::find(agg.service_uuids.begin(), agg.service_uuids.end(), svc_uuid) == agg.service_uuids.end()) {
+                    agg.service_uuids.push_back(std::move(svc_uuid));
+                }
+                std::string upper_inst = to_upper_ascii(wide_to_utf8(inst_id));
+                if (upper_inst.find("_VID&0002054C_") != std::string::npos) {
+                    agg.is_sony_vid = true;
+                }
+            }
 
             if (bat.has_value() && *bat <= 100) {
                 agg.percent = *bat;
@@ -445,11 +548,10 @@ std::vector<DeviceBattery> BluetoothProvider::poll(bool verbose) {
         SetupDiDestroyDeviceInfoList(ble_info);
     }
 
-    // 4. 用 Radio 层的权威连接状态 & 名称校准每个带电量的蓝牙设备（支持 MAC 与名称双兜底）
+    // 4. 用 Radio 层的权威连接状态 & 名称校准，并对已连接经典蓝牙耳机尝试私有 RFCOMM 1% 精度增强
+    std::vector<uint64_t> connected_rfcomm_addrs;
     std::vector<DeviceBattery> result;
     for (auto& [_, agg] : by_container) {
-        if (!agg.percent.has_value()) continue;
-
         bool matched_radio = false;
         if (!agg.mac.empty()) {
             auto it = radio_by_mac.find(agg.mac);
@@ -467,18 +569,43 @@ std::vector<DeviceBattery> BluetoothProvider::poll(bool verbose) {
                 agg.cod = it->second.cod;
             }
         }
+
+        // 仅对已连接、非 BLE GATT 直读的经典蓝牙设备尝试节流（5 分钟）私有 RFCOMM 增强（OPPO/华为/三星/索尼/Soundcore/Nothing）
+        bool used_rfcomm = false;
+        if (agg.connected && !agg.from_ble_gatt && !agg.mac.empty()) {
+            uint64_t addr_u64 = parse_bt_mac_u64(agg.mac);
+            if (addr_u64 != 0) {
+                connected_rfcomm_addrs.push_back(addr_u64);
+                BtRfcommDeviceInfo rinfo;
+                rinfo.bt_addr = addr_u64;
+                rinfo.name = agg.name;
+                rinfo.cod = agg.cod;
+                rinfo.service_uuids = agg.service_uuids;
+                rinfo.is_sony_vid = agg.is_sony_vid;
+                auto rr = query_bt_rfcomm_cached(rinfo, /*force_refresh=*/verbose, verbose);
+                if (rr.ok) {
+                    agg.percent = rr.percent;
+                    agg.charging = rr.charging;
+                    used_rfcomm = true;
+                }
+            }
+        }
+
+        if (!agg.percent.has_value()) continue;
         if (agg.name.empty()) agg.name = L"蓝牙设备";
 
         DeviceBattery item;
         item.id = agg.id;
         item.name = agg.name;
-        item.provider_name = agg.from_ble_gatt ? "Bluetooth-BLE" : "Bluetooth";
+        item.provider_name = agg.from_ble_gatt ? "Bluetooth-BLE" : (used_rfcomm ? "Bluetooth-RFCOMM" : "Bluetooth");
         item.kind = infer_bt_kind(agg.name, agg.sample_inst, agg.cod);
         item.connection = ConnectionType::Bluetooth;
         item.percent = agg.percent;
+        item.charging = agg.connected && agg.charging;
         item.online = agg.connected;
         result.push_back(std::move(item));
     }
+    bt_rfcomm_prune_disconnected(connected_rfcomm_addrs);
 
     return result;
 }

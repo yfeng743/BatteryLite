@@ -3,6 +3,8 @@
 #include "providers/xinput_provider.hpp"
 
 #include <windows.h>
+#include <devpropdef.h>
+#include <setupapi.h>
 #include <inspectable.h>
 #include <roapi.h>
 #include <winstring.h>
@@ -15,6 +17,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <unordered_set>
 
 namespace bl::providers {
 
@@ -175,12 +178,32 @@ struct IBluetoothLEDevice3Abi : public IInspectable {
     virtual HRESULT STDMETHODCALLTYPE GetGattServicesForUuidWithCacheModeAsync(GUID uuid, BleCacheMode mode, IAsyncOpAbi<IGattDeviceServicesResultAbi*>** async) = 0;
 };
 
+struct IBluetoothLEManufacturerDataAbi : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_CompanyId(UINT16* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_CompanyId(UINT16 value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Data(IBufferAbi** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_Data(IBufferAbi* value) = 0;
+};
+
+struct IBluetoothLEAdvertisementDataSectionAbi : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_DataType(BYTE* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_DataType(BYTE value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Data(IBufferAbi** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_Data(IBufferAbi* value) = 0;
+};
+
 struct IBluetoothLEAdvertisementAbi : public IInspectable {
     virtual HRESULT STDMETHODCALLTYPE get_Flags(IInspectable** value) = 0;
     virtual HRESULT STDMETHODCALLTYPE put_Flags(IInspectable* value) = 0;
     virtual HRESULT STDMETHODCALLTYPE get_LocalName(HSTRING* value) = 0;
     virtual HRESULT STDMETHODCALLTYPE put_LocalName(HSTRING value) = 0;
     virtual HRESULT STDMETHODCALLTYPE get_ServiceUuids(IVectorViewAbi<GUID>** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_ManufacturerData(IInspectable** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_DataSections(IInspectable** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetManufacturerDataByCompanyId(
+        UINT16 id, IVectorViewAbi<IBluetoothLEManufacturerDataAbi*>** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetSectionsByType(
+        BYTE type, IVectorViewAbi<IBluetoothLEAdvertisementDataSectionAbi*>** value) = 0;
 };
 
 struct IBluetoothLEAdvReceivedArgsAbi : public IInspectable {
@@ -237,13 +260,17 @@ struct WinRtApi {
     bool ready = false;
 };
 
+#ifndef LOAD_LIBRARY_SEARCH_SYSTEM32
+#define LOAD_LIBRARY_SEARCH_SYSTEM32 0x00000800
+#endif
+
 const WinRtApi& winrt_api() {
     static WinRtApi api;
     static WinMutex init_mtx;
     WinLockGuard lk(init_mtx);
     if (!api.loaded) {
         api.loaded = true;
-        api.combase = LoadLibraryW(L"combase.dll");
+        api.combase = LoadLibraryExW(L"combase.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (api.combase) {
             api.ro_init = reinterpret_cast<FnRoInitialize>(
                 reinterpret_cast<void*>(GetProcAddress(api.combase, "RoInitialize")));
@@ -949,9 +976,451 @@ BleBatteryReading query_keylinker_on_dev(IBluetoothLEDevice3Abi* dev3, bool verb
     return res;
 }
 
+// ---------------------------------------------------------------------------
+// 10. Apple Continuity (0x004C) W1/H1/H2 耳机 BLE 广播解析（Beats Solo 3 / AirPods 等）
+//     纯被动监听（不建连接、不发主动扫描请求），按型号码匹配以兼容 Apple 随机 MAC 轮换
+// ---------------------------------------------------------------------------
+struct AppleModelMeta {
+    uint16_t model_be;
+    const char* name;
+    bool single_battery;
+};
+
+const AppleModelMeta* find_apple_audio_model(uint16_t model_be) {
+    static constexpr AppleModelMeta kModels[] = {
+        {0x0620, "Beats Solo 3", true},
+        {0x0920, "Beats Studio 3", true},
+        {0x0C20, "Beats Solo Pro", true},
+        {0x2520, "Beats Solo 4", true},
+        {0x1720, "Beats Studio Pro", true},
+        {0x1A20, "Beats Pill", true},
+        {0x0520, "Beats X", true},
+        {0x1020, "Beats Flex", true},
+        {0x0320, "Powerbeats 3", true},
+        {0x0D20, "Powerbeats 4", true},
+        {0x0A20, "AirPods Max", true},
+        {0x1F20, "AirPods Max (USB-C)", true},
+        {0x2D20, "AirPods Max 2", true},
+        {0x0220, "AirPods 1", false},
+        {0x0F20, "AirPods 2", false},
+        {0x1320, "AirPods 3", false},
+        {0x1920, "AirPods 4", false},
+        {0x1B20, "AirPods 4 (ANC)", false},
+        {0x0E20, "AirPods Pro", false},
+        {0x1420, "AirPods Pro 2", false},
+        {0x2420, "AirPods Pro 2 (USB-C)", false},
+        {0x2720, "AirPods Pro 3", false},
+        {0x0B20, "Powerbeats Pro", false},
+        {0x1D20, "Powerbeats Pro 2", false},
+        {0x1120, "Beats Studio Buds", false},
+        {0x1220, "Beats Fit Pro", false},
+        {0x1620, "Beats Studio Buds +", false},
+        {0x2620, "Beats Solo Buds", false},
+    };
+    for (const auto& m : kModels) {
+        if (m.model_be == model_be) return &m;
+    }
+    return nullptr;
+}
+
+uint16_t apple_model_be_to_pnp_pid(uint16_t model_be) {
+    return static_cast<uint16_t>((model_be >> 8) | ((model_be & 0xFFu) << 8));
+}
+
+// 查询当前已连接至本机 Windows 的 Apple 蓝牙音频设备 PnP PID（_VID&0001004C_PID&20xx），
+// 用于过滤邻居未配对/未连接的 AirPods/Beats 广播（纯 SetupAPI 只读，不碰 WinRT 蓝牙链接）
+std::unordered_set<uint16_t> query_connected_apple_pnp_pids() {
+    std::unordered_set<uint16_t> pids;
+    constexpr DEVPROPKEY kPkeyConnected = {
+        {0x83DA6326, 0x97A6, 0x4088, {0x94, 0x53, 0xA1, 0x92, 0x3F, 0x57, 0x3B, 0x29}}, 15};
+
+    auto parse_hex4 = [](const char* s, uint16_t& out) -> bool {
+        uint16_t v = 0;
+        for (int i = 0; i < 4; ++i) {
+            char c = s[i];
+            uint16_t d = 0;
+            if (c >= '0' && c <= '9') d = static_cast<uint16_t>(c - '0');
+            else if (c >= 'A' && c <= 'F') d = static_cast<uint16_t>(c - 'A' + 10);
+            else if (c >= 'a' && c <= 'f') d = static_cast<uint16_t>(c - 'a' + 10);
+            else return false;
+            v = static_cast<uint16_t>((v << 4) | d);
+        }
+        out = v;
+        return true;
+    };
+
+    const wchar_t* enums[] = {L"BTHENUM", L"BTHLE"};
+    for (const wchar_t* en : enums) {
+        HDEVINFO dev_info = SetupDiGetClassDevsW(nullptr, en, nullptr, DIGCF_ALLCLASSES | DIGCF_PRESENT);
+        if (dev_info == INVALID_HANDLE_VALUE) continue;
+        SP_DEVINFO_DATA dev_data{};
+        dev_data.cbSize = sizeof(dev_data);
+        for (DWORD idx = 0; SetupDiEnumDeviceInfo(dev_info, idx, &dev_data); ++idx) {
+            DEVPROPTYPE type = 0;
+            DEVPROP_BOOLEAN conn = 0;
+            DWORD needed = 0;
+            if (!SetupDiGetDevicePropertyW(dev_info, &dev_data, &kPkeyConnected, &type,
+                                           reinterpret_cast<PBYTE>(&conn), sizeof(conn), &needed, 0) ||
+                type != DEVPROP_TYPE_BOOLEAN || conn == 0) {
+                continue;
+            }
+            wchar_t inst_w[256]{};
+            if (!SetupDiGetDeviceInstanceIdW(dev_info, &dev_data, inst_w, 256, nullptr)) continue;
+            std::string inst = wide_to_utf8(inst_w);
+            for (char& ch : inst) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+            size_t vp = inst.find("VID&0001004C_PID&");
+            size_t pid_off = 0;
+            if (vp != std::string::npos) {
+                pid_off = vp + 17;
+            } else {
+                vp = inst.find("VID&004C_PID&");
+                if (vp != std::string::npos) pid_off = vp + 13;
+            }
+            if (pid_off > 0 && pid_off + 4 <= inst.size()) {
+                uint16_t pid = 0;
+                if (parse_hex4(inst.data() + pid_off, pid)) {
+                    pids.insert(pid);
+                }
+            }
+        }
+        SetupDiDestroyDeviceInfoList(dev_info);
+    }
+    return pids;
+}
+
+struct AppleContinuityReading {
+    bool valid = false;
+    uint16_t model_be = 0;
+    const char* name = nullptr;
+    uint8_t percent = 0;
+    bool charging = false;
+    int16_t rssi = -127;
+};
+
+std::optional<uint8_t> apple_nibble_pct(uint8_t n) {
+    // nibble 0x0 与 0xF 均代表未报告/不在位（不能当作 0%）
+    if (n == 0x00u || n == 0x0Fu || n > 10u) return std::nullopt;
+    return static_cast<uint8_t>(n * 10u);
+}
+
+AppleContinuityReading parse_apple_continuity_payload(const std::vector<uint8_t>& raw, int16_t rssi) {
+    AppleContinuityReading out;
+    // 遍历 Apple Continuity TLV 链（兼容前导 0x10 Nearby Info 等其他 TLV）
+    size_t pos = 0;
+    while (pos + 2 <= raw.size()) {
+        const uint8_t tlv_type = raw[pos];
+        const uint8_t tlv_len  = raw[pos + 1];
+        if (pos + 2 + tlv_len > raw.size()) break;
+
+        if (tlv_type == 0x07 && tlv_len >= 9) {
+            const uint8_t* body = raw.data() + pos + 2; // 对应原 p[2..]
+            if (body[0] != 0x00 && body[0] != 0x01) {
+                pos += 2 + tlv_len;
+                continue;
+            }
+            const uint16_t model_be = static_cast<uint16_t>((static_cast<uint16_t>(body[1]) << 8) | body[2]);
+            const AppleModelMeta* meta = find_apple_audio_model(model_be);
+            if (!meta) {
+                pos += 2 + tlv_len;
+                continue;
+            }
+
+            if (meta->single_battery) {
+                const uint8_t low = body[4] & 0x0Fu;
+                const uint8_t high = (body[4] >> 4) & 0x0Fu;
+                uint8_t band = 0xFFu;
+                bool chg = false;
+                if (low >= 1u && low <= 10u) {
+                    band = low;
+                    chg = (body[5] & 0x10u) != 0;
+                } else if (high >= 1u && high <= 10u) {
+                    band = high;
+                    chg = (body[5] & 0x20u) != 0;
+                } else {
+                    return out;
+                }
+                out.valid = true;
+                out.model_be = model_be;
+                out.name = meta->name;
+                out.percent = static_cast<uint8_t>(band * 10u);
+                out.charging = chg;
+                out.rssi = rssi;
+                return out;
+            }
+
+            const bool left_primary = (body[3] & 0x20u) != 0;
+            auto primary = apple_nibble_pct(body[4] & 0x0Fu);
+            auto other   = apple_nibble_pct((body[4] >> 4) & 0x0Fu);
+            auto left    = left_primary ? primary : other;
+            auto right   = left_primary ? other : primary;
+            auto case_pct = apple_nibble_pct(body[5] & 0x0Fu);
+            const uint8_t flags = (body[5] >> 4) & 0x0Fu;
+            const bool pri_chg = (flags & 0x01u) != 0;
+            const bool oth_chg = (flags & 0x02u) != 0;
+            const bool l_chg   = left_primary ? pri_chg : oth_chg;
+            const bool r_chg   = left_primary ? oth_chg : pri_chg;
+            const bool c_chg   = (flags & 0x04u) != 0;
+
+            if (left.has_value() && right.has_value()) {
+                out.valid = true;
+                // 若仅单耳在用（未充电）而另一耳在盒充电，优先展示在用耳机的电量；否则取较低值
+                if (l_chg != r_chg) {
+                    out.percent = l_chg ? *right : *left;
+                    out.charging = false;
+                } else {
+                    out.percent = std::min(*left, *right);
+                    out.charging = (*left <= *right) ? l_chg : r_chg;
+                }
+            } else if (left.has_value()) {
+                out.valid = true;
+                out.percent = *left;
+                out.charging = l_chg;
+            } else if (right.has_value()) {
+                out.valid = true;
+                out.percent = *right;
+                out.charging = r_chg;
+            } else if (case_pct.has_value()) {
+                out.valid = true;
+                out.percent = *case_pct;
+                out.charging = c_chg;
+            }
+            if (out.valid) {
+                out.model_be = model_be;
+                out.name = meta->name;
+                out.rssi = rssi;
+            }
+            return out;
+        }
+        pos += 2 + tlv_len;
+    }
+    return out;
+}
+
+struct FastPairReading {
+    bool valid = false;
+    uint64_t addr = 0;
+    uint8_t percent = 0;
+    bool charging = false;
+    int16_t rssi = -127;
+};
+
+// 解析 Google Fast Pair 0xFE2C Service Data（AD Type 0x16，前两字节为 LE UUID 2C FE）
+FastPairReading parse_fastpair_service_data(const std::vector<uint8_t>& section, uint64_t addr, int16_t rssi) {
+    FastPairReading out;
+    if (section.size() < 6 || section[0] != 0x2C || section[1] != 0xFE) return out;
+    const uint8_t* data = section.data() + 2;
+    const size_t len = section.size() - 2;
+    if (len <= 3 || (data[0] >> 4) != 0) return out;
+
+    const uint8_t* bat_ptr = nullptr;
+    size_t bat_len = 0;
+    size_t i = 1;
+    while (i < len) {
+        size_t flen = (data[i] >> 4) & 0x0Fu;
+        uint8_t fkind = data[i] & 0x0Fu;
+        size_t end = i + 1 + flen;
+        if (end > len) return out;
+        if ((fkind == 0x03 || fkind == 0x04) && flen > 0) {
+            bat_ptr = data + i + 1;
+            bat_len = flen;
+        }
+        i = end;
+    }
+    if (!bat_ptr || bat_len == 0) return out;
+
+    auto decode = [](uint8_t b, std::optional<uint8_t>& pct, bool& chg) {
+        uint8_t v = b & 0x7Fu;
+        if (v <= 100) {
+            pct = v;
+            chg = (b & 0x80u) != 0;
+        }
+    };
+
+    if (bat_len == 1) {
+        std::optional<uint8_t> p;
+        bool c = false;
+        decode(bat_ptr[0], p, c);
+        if (p.has_value()) {
+            out.valid = true; out.addr = addr; out.percent = *p;
+            out.charging = c && (*p < 100); out.rssi = rssi;
+        }
+        return out;
+    }
+
+    std::optional<uint8_t> lp, rp, cp;
+    bool lc = false, rc = false, cc = false;
+    decode(bat_ptr[0], lp, lc);
+    decode(bat_ptr[1], rp, rc);
+    if (bat_len >= 3) decode(bat_ptr[2], cp, cc);
+
+    if (lp.has_value() && rp.has_value()) {
+        out.valid = true;
+        if (lc != rc) {
+            out.percent = lc ? *rp : *lp;
+            out.charging = false;
+        } else {
+            out.percent = std::min(*lp, *rp);
+            out.charging = (lc && rc) && (out.percent < 100);
+        }
+    } else if (lp.has_value()) {
+        out.valid = true; out.percent = *lp; out.charging = lc && (*lp < 100);
+    } else if (rp.has_value()) {
+        out.valid = true; out.percent = *rp; out.charging = rc && (*rp < 100);
+    } else if (cp.has_value()) {
+        out.valid = true; out.percent = *cp; out.charging = cc && (*cp < 100);
+    }
+    if (out.valid) {
+        out.addr = addr;
+        out.rssi = rssi;
+    }
+    return out;
+}
+
+class AppleAdvCollector final
+    : public ITypedEvtAbi<IBluetoothLEAdvWatcherAbi, IBluetoothLEAdvReceivedArgsAbi> {
+public:
+    explicit AppleAdvCollector(int16_t min_rssi) : min_rssi_(min_rssi) {}
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (IsEqualIID(riid, kIidUnknown) ||
+            IsEqualIID(riid, kIidEvtAdvReceived) ||
+            IsEqualIID(riid, kIidAgileObject)) {
+            *ppv = static_cast<ITypedEvtAbi<IBluetoothLEAdvWatcherAbi, IBluetoothLEAdvReceivedArgsAbi>*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++ref_; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG r = --ref_;
+        if (r == 0) delete this;
+        return r;
+    }
+    HRESULT STDMETHODCALLTYPE Invoke(IBluetoothLEAdvWatcherAbi*,
+                                     IBluetoothLEAdvReceivedArgsAbi* args) override {
+        if (!args) return S_OK;
+        INT16 rssi = -127;
+        args->get_RawSignalStrengthInDBm(&rssi);
+        if (rssi < min_rssi_) return S_OK;
+
+        ComPtr<IBluetoothLEAdvertisementAbi> adv;
+        if (FAILED(args->get_Advertisement(adv.put())) || !adv) return S_OK;
+
+        UINT64 addr = 0;
+        args->get_BluetoothAddress(&addr);
+
+        // A. Apple Continuity (0x004C)
+        ComPtr<IVectorViewAbi<IBluetoothLEManufacturerDataAbi*>> mfr_list;
+        if (SUCCEEDED(adv->GetManufacturerDataByCompanyId(0x004Cu, mfr_list.put())) && mfr_list) {
+            UINT32 cnt = 0;
+            if (SUCCEEDED(mfr_list->get_Size(&cnt))) {
+                std::vector<uint8_t> bytes;
+                for (UINT32 i = 0; i < cnt; ++i) {
+                    ComPtr<IBluetoothLEManufacturerDataAbi> item;
+                    if (FAILED(mfr_list->GetAt(i, item.put())) || !item) continue;
+                    ComPtr<IBufferAbi> buf;
+                    if (FAILED(item->get_Data(buf.put())) || !buf) continue;
+                    if (!read_ibuffer_bytes(buf.get(), bytes)) continue;
+
+                    auto parsed = parse_apple_continuity_payload(bytes, rssi);
+                    if (parsed.valid) {
+                        WinLockGuard lk(mtx_);
+                        auto it = readings_.find(parsed.model_be);
+                        if (it == readings_.end() || parsed.rssi >= it->second.rssi) {
+                            readings_[parsed.model_be] = parsed;
+                        }
+                    }
+                }
+            }
+        }
+
+        // B. Google Fast Pair Service Data (0x16 -> 0xFE2C)
+        if (collect_fastpair_) {
+            ComPtr<IVectorViewAbi<IBluetoothLEAdvertisementDataSectionAbi*>> sec_list;
+            if (SUCCEEDED(adv->GetSectionsByType(0x16, sec_list.put())) && sec_list) {
+                UINT32 cnt = 0;
+                if (SUCCEEDED(sec_list->get_Size(&cnt))) {
+                    std::vector<uint8_t> bytes;
+                    for (UINT32 i = 0; i < cnt; ++i) {
+                        ComPtr<IBluetoothLEAdvertisementDataSectionAbi> item;
+                        if (FAILED(sec_list->GetAt(i, item.put())) || !item) continue;
+                        ComPtr<IBufferAbi> buf;
+                        if (FAILED(item->get_Data(buf.put())) || !buf) continue;
+                        if (!read_ibuffer_bytes(buf.get(), bytes)) continue;
+                        auto fp = parse_fastpair_service_data(bytes, addr, rssi);
+                        if (fp.valid) {
+                            WinLockGuard lk(mtx_);
+                            auto it = fp_readings_.find(fp.addr);
+                            if (it == fp_readings_.end() || fp.rssi >= it->second.rssi) {
+                                fp_readings_[fp.addr] = fp;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return S_OK;
+    }
+
+    void enable_fastpair(bool on) { collect_fastpair_ = on; }
+
+    std::map<uint16_t, AppleContinuityReading> snapshot() {
+        WinLockGuard lk(mtx_);
+        return readings_;
+    }
+
+    std::map<uint64_t, FastPairReading> fastpair_snapshot() {
+        WinLockGuard lk(mtx_);
+        return fp_readings_;
+    }
+
+private:
+    int16_t min_rssi_ = -74;
+    bool collect_fastpair_ = false;
+    std::atomic<ULONG> ref_{1};
+    WinMutex mtx_;
+    std::map<uint16_t, AppleContinuityReading> readings_;
+    std::map<uint64_t, FastPairReading> fp_readings_;
+};
+
+struct PassiveAdvBatch {
+    std::map<uint16_t, AppleContinuityReading> apple;
+    std::map<uint64_t, FastPairReading> fastpair;
+};
+
+PassiveAdvBatch listen_passive_advertisements(uint32_t listen_ms, int16_t min_rssi, bool include_fastpair) {
+    PassiveAdvBatch out;
+    if (!ensure_winrt_thread()) return out;
+
+    HStringRef cls(L"Windows.Devices.Bluetooth.Advertisement.BluetoothLEAdvertisementWatcher");
+    ComPtr<IInspectable> insp;
+    if (FAILED(winrt_api().activate_instance(cls.get(), insp.put())) || !insp) return out;
+
+    ComPtr<IBluetoothLEAdvWatcherAbi> watcher;
+    if (!qi_com(insp.get(), kIidAdvWatcher, watcher)) return out;
+
+    watcher->put_ScanningMode(BleScanMode::Passive);
+    ComPtr<AppleAdvCollector> collector(new AppleAdvCollector(min_rssi));
+    collector->enable_fastpair(include_fastpair);
+    EventRegistrationToken tok{};
+    if (FAILED(watcher->add_Received(collector.get(), &tok))) return out;
+
+    if (SUCCEEDED(watcher->Start())) {
+        Sleep(listen_ms);
+        watcher->Stop();
+    }
+    watcher->remove_Received(tok);
+    out.apple = collector->snapshot();
+    if (include_fastpair) out.fastpair = collector->fastpair_snapshot();
+    return out;
+}
+
 #ifdef BL_BUILD_SETUP
 // ---------------------------------------------------------------------------
-// 10. BLE 广播扫描收集器（仅用于 Setup-BLE 阶段白名单发现手柄侧信道）
+// 10b. BLE 广播扫描收集器（用于 Setup-BLE 同时发现手柄侧信道 + Apple W1/H1 耳机广播）
 // ---------------------------------------------------------------------------
 struct AdvCandidate {
     uint64_t addr = 0;
@@ -1017,6 +1486,32 @@ public:
                     }
                 }
             }
+
+            // 同步解析近距离 Apple Continuity (0x004C) 音频设备广播（Beats Solo 3 / AirPods 等）
+            if (rssi >= -68) {
+                ComPtr<IVectorViewAbi<IBluetoothLEManufacturerDataAbi*>> mfr_list;
+                if (SUCCEEDED(adv->GetManufacturerDataByCompanyId(0x004Cu, mfr_list.put())) && mfr_list) {
+                    UINT32 cnt = 0;
+                    if (SUCCEEDED(mfr_list->get_Size(&cnt))) {
+                        std::vector<uint8_t> bytes;
+                        for (UINT32 i = 0; i < cnt; ++i) {
+                            ComPtr<IBluetoothLEManufacturerDataAbi> item;
+                            if (FAILED(mfr_list->GetAt(i, item.put())) || !item) continue;
+                            ComPtr<IBufferAbi> buf;
+                            if (FAILED(item->get_Data(buf.put())) || !buf) continue;
+                            if (!read_ibuffer_bytes(buf.get(), bytes)) continue;
+                            auto parsed = parse_apple_continuity_payload(bytes, rssi);
+                            if (parsed.valid) {
+                                WinLockGuard lk(mtx_);
+                                auto it = apple_items_.find(parsed.model_be);
+                                if (it == apple_items_.end() || parsed.rssi >= it->second.rssi) {
+                                    apple_items_[parsed.model_be] = parsed;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         WinLockGuard lk(mtx_);
@@ -1039,10 +1534,19 @@ public:
         return out;
     }
 
+    std::vector<AppleContinuityReading> apple_snapshot() {
+        WinLockGuard lk(mtx_);
+        std::vector<AppleContinuityReading> out;
+        out.reserve(apple_items_.size());
+        for (const auto& [_, a] : apple_items_) out.push_back(a);
+        return out;
+    }
+
 private:
     std::atomic<ULONG> ref_{1};
     WinMutex mtx_;
     std::map<uint64_t, AdvCandidate> items_;
+    std::map<uint16_t, AppleContinuityReading> apple_items_;
 };
 
 bool is_keylinker_mac_prefix(uint64_t addr) {
@@ -1205,6 +1709,24 @@ std::vector<BleSideChannelMatch> scan_ble_sidechannel_gamepads(uint32_t scan_ms,
         }
     }
 
+    auto connected_apple = query_connected_apple_pnp_pids();
+    auto apple_cands = collector->apple_snapshot();
+    for (const auto& a : apple_cands) {
+        if (!a.valid || !a.name) continue;
+        // 仅收录已连接本机 Windows 蓝牙的 Apple 耳机，杜绝扫入邻居设备
+        if (!connected_apple.contains(apple_model_be_to_pnp_pid(a.model_be))) continue;
+        BleSideChannelMatch m;
+        m.engine = "ble_apple";
+        m.ble_addr = 0;
+        m.model_id = a.model_be;
+        m.kind = DeviceKind::Headset;
+        m.name = a.name;
+        m.rssi = a.rssi;
+        m.percent = a.percent;
+        m.charging = a.charging;
+        matches.push_back(std::move(m));
+    }
+
     return matches;
 }
 #endif
@@ -1234,7 +1756,8 @@ void BleSideChannelProvider::reload_rules_if_changed() {
     if (exists) {
         auto all = load_protocol_rules(config_path_);
         for (auto& r : all) {
-            if (r.is_ble_sidechannel() && r.ble_addr != 0) {
+            if (r.is_ble_sidechannel() &&
+                (r.ble_addr != 0 || (r.engine == "ble_apple" && r.pid != 0) || r.engine == "ble_fastpair")) {
                 filtered.push_back(std::move(r));
             }
         }
@@ -1269,11 +1792,147 @@ std::vector<DeviceBattery> BleSideChannelProvider::poll(bool verbose) {
 
     const uint64_t now_ms = GetTickCount64();
     constexpr uint64_t kBlePollIntervalMs = 55000;
+    constexpr uint64_t kAppleGraceMs = 300000; // 5 分钟广播保活窗口
+
+    // 1. 被动广播监听：同时服务 Apple Continuity (ble_apple) 与 Google Fast Pair 0xFE2C (ble_fastpair)
+    bool has_apple_rule = false;
+    bool has_fastpair_rule = false;
+    for (const auto& r : rules) {
+        if (r.engine == "ble_apple" && r.pid != 0) has_apple_rule = true;
+        if (r.engine == "ble_fastpair") has_fastpair_rule = true;
+    }
+
+    std::unordered_set<uint16_t> connected_apple;
+    bool any_apple_connected = false;
+    if (has_apple_rule) {
+        connected_apple = query_connected_apple_pnp_pids();
+        WinLockGuard lk(mtx_);
+        for (const auto& r : rules) {
+            if (r.engine != "ble_apple" || r.pid == 0) continue;
+            if (connected_apple.contains(apple_model_be_to_pnp_pid(r.pid))) {
+                any_apple_connected = true;
+            } else {
+                apple_cache_[r.pid].last_ok = false;
+            }
+        }
+    }
+
+    bool need_apple_scan = any_apple_connected && verbose;
+    bool need_fp_scan = has_fastpair_rule && verbose;
+    {
+        WinLockGuard lk(mtx_);
+        if (any_apple_connected && !need_apple_scan &&
+            (last_apple_scan_ms_ == 0 || (now_ms - last_apple_scan_ms_) >= kBlePollIntervalMs)) {
+            need_apple_scan = true;
+        }
+        if (has_fastpair_rule && !need_fp_scan &&
+            (last_fastpair_scan_ms_ == 0 || (now_ms - last_fastpair_scan_ms_) >= kBlePollIntervalMs)) {
+            need_fp_scan = true;
+        }
+    }
+
+    if (need_apple_scan || need_fp_scan) {
+        auto batch = listen_passive_advertisements(2600, -78, has_fastpair_rule);
+        WinLockGuard lk(mtx_);
+        if (need_apple_scan) {
+            last_apple_scan_ms_ = now_ms;
+            for (const auto& r : rules) {
+                if (r.engine != "ble_apple" || r.pid == 0) continue;
+                if (!connected_apple.contains(apple_model_be_to_pnp_pid(r.pid))) {
+                    apple_cache_[r.pid].last_ok = false;
+                    continue;
+                }
+                auto& c = apple_cache_[r.pid];
+                c.last_poll_ms = now_ms;
+                auto it = batch.apple.find(r.pid);
+                if (it != batch.apple.end() && it->second.valid) {
+                    c.last_ok = true;
+                    c.last_seen_ms = now_ms;
+                    c.last_percent = it->second.percent;
+                    c.last_charging = it->second.charging;
+                    if (verbose) {
+                        std::printf("[Apple-BLE] model=%04X (%s) -> %u%% chg=%d rssi=%d\n",
+                                    r.pid, it->second.name ? it->second.name : "",
+                                    it->second.percent, it->second.charging ? 1 : 0, it->second.rssi);
+                    }
+                } else if (c.last_seen_ms == 0 || (now_ms - c.last_seen_ms) > kAppleGraceMs) {
+                    c.last_ok = false;
+                }
+            }
+        }
+        if (need_fp_scan) {
+            last_fastpair_scan_ms_ = now_ms;
+            for (const auto& r : rules) {
+                if (r.engine != "ble_fastpair") continue;
+                auto& c = fastpair_cache_[r.ble_addr];
+                c.last_poll_ms = now_ms;
+                const FastPairReading* best = nullptr;
+                if (r.ble_addr != 0) {
+                    auto it = batch.fastpair.find(r.ble_addr);
+                    if (it != batch.fastpair.end() && it->second.valid) best = &it->second;
+                } else {
+                    for (const auto& [_, fp] : batch.fastpair) {
+                        if (fp.valid && fp.rssi >= -65 && (!best || fp.rssi > best->rssi)) best = &fp;
+                    }
+                }
+                if (best) {
+                    c.last_ok = true;
+                    c.last_seen_ms = now_ms;
+                    c.last_percent = best->percent;
+                    c.last_charging = best->charging;
+                    if (verbose) {
+                        std::printf("[FastPair-BLE] addr=%012llX -> %u%% chg=%d rssi=%d\n",
+                                    static_cast<unsigned long long>(best->addr),
+                                    best->percent, best->charging ? 1 : 0, best->rssi);
+                    }
+                } else if (c.last_seen_ms == 0 || (now_ms - c.last_seen_ms) > kAppleGraceMs) {
+                    c.last_ok = false;
+                }
+            }
+        }
+    }
 
     bool xinput_checked = false;
     bool xinput_online = false;
 
     for (const auto& r : rules) {
+        if (r.engine == "ble_apple") {
+            CachedState prev;
+            {
+                WinLockGuard lk(mtx_);
+                prev = apple_cache_[r.pid];
+            }
+            DeviceBattery item;
+            item.id = r.id;
+            item.name = r.name.empty() ? L"Apple/Beats Headset" : utf8_to_wide(r.name);
+            item.provider_name = "ble_apple";
+            item.kind = DeviceKind::Headset;
+            item.connection = ConnectionType::Bluetooth;
+            item.online = prev.last_ok;
+            item.percent = prev.last_percent;
+            item.charging = prev.last_ok && prev.last_charging;
+            out.push_back(std::move(item));
+            continue;
+        }
+        if (r.engine == "ble_fastpair") {
+            CachedState prev;
+            {
+                WinLockGuard lk(mtx_);
+                prev = fastpair_cache_[r.ble_addr];
+            }
+            DeviceBattery item;
+            item.id = r.id;
+            item.name = r.name.empty() ? L"Fast Pair Earbuds" : utf8_to_wide(r.name);
+            item.provider_name = "ble_fastpair";
+            item.kind = DeviceKind::Headset;
+            item.connection = ConnectionType::Bluetooth;
+            item.online = prev.last_ok;
+            item.percent = prev.last_percent;
+            item.charging = prev.last_ok && prev.last_charging;
+            out.push_back(std::move(item));
+            continue;
+        }
+
         DeviceBattery item;
         item.id = r.id;
         item.name = r.name.empty() ? L"2.4G Gamepad" : utf8_to_wide(r.name);

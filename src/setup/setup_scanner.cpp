@@ -2,6 +2,7 @@
 
 #include "core/embedded_catalog.hpp"
 #include "providers/bluetooth_provider.hpp"
+#include "providers/ups_provider.hpp"
 #include "providers/xinput_provider.hpp"
 #ifdef BL_ENABLE_BLE_SIDECHANNEL
 #include "providers/ble_sidechannel_provider.hpp"
@@ -13,6 +14,7 @@
 #include <cstdio>
 #include <cstring>
 #include <devpropdef.h>
+#include <map>
 #include <set>
 #include <setupapi.h>
 #include <shellapi.h>
@@ -33,15 +35,23 @@ bool is_vendor_usage_page(uint16_t up) {
 }
 
 bool is_non_peripheral_device(const HidDeviceInfo& info) {
+    if (info.usage_page == 0x0059) return true;                // LampArray
+    if (info.vid == 0x2F4C || info.vid == 0x10D6) return true; // 主板 RGB / Actions ADFU 变砖红线
+    if (info.vid == 0x046D && info.pid >= 0x0800 && info.pid <= 0x09FF) return true; // 罗技 USB 摄像头
+    if (info.vid == 0x3837 && info.pid == 0x6008) return true; // 迈从 V9 充电底座
+    if (info.vid == 0x1532 && (info.pid == 0x0A4C || info.pid == 0x0A59)) return true; // Wolverine V3 Pro
     if (info.vid == 0x0CF2 && info.pid == 0x7750) return true; // MSI MS-ARGB
     if (info.vid == 0xFFAA && info.pid == 0xAAFF) return true; // Tencent Virtual HID
     if (info.vid == 0x00FF && info.pid == 0xBACC) return true; // Virtual Multitouch Device
     if (info.vid == 0x17EF && info.pid == 0xF006) return true; // Lenovo EC Fn
     if (info.vid == 0x048D) return true;                       // ITE EC
     if (info.vid == 0x04F3 && info.output_report_len == 0) return true; // ELAN Touchpad
+    if (info.vid == 0x37D7 && info.pid >= 0x1001 && info.pid <= 0x1004) return true; // 飞智 BS1~BS3 Pro 笔记本散热器（无电池）
     if (info.input_report_len == 0 && info.output_report_len == 0 && info.feature_report_len == 0) return true;
 
     std::string p = wide_to_utf8(info.product);
+    std::string low = p;
+    for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     if (p.find("MS-ARGB") != std::string::npos ||
         p.find("MYSTIC LIGHT") != std::string::npos ||
         p.find("HIDI2C") != std::string::npos ||
@@ -49,7 +59,11 @@ bool is_non_peripheral_device(const HidDeviceInfo& info) {
         p.find("Virtual Multitouch") != std::string::npos ||
         p.find("Virtual Touch") != std::string::npos ||
         p.find("Idea5003") != std::string::npos ||
-        p.find("ITE Device") != std::string::npos) {
+        p.find("ITE Device") != std::string::npos ||
+        low.find("dfu") != std::string::npos ||
+        low.find("bootloader") != std::string::npos ||
+        low.find("updater") != std::string::npos ||
+        low.find("aura led") != std::string::npos) {
         return true;
     }
     return false;
@@ -63,6 +77,7 @@ bool requires_live_verify(const DeviceProtocolRule& r) {
     return r.engine == "razer" ||
            r.engine == "razer_headset" ||
            r.engine == "hidpp20" ||
+           r.engine == "logitech_centurion" ||
            r.engine == "asus_rog" ||
            r.engine == "steelseries_mouse" ||
            r.engine == "steelseries_headset" ||
@@ -73,6 +88,19 @@ bool requires_live_verify(const DeviceProtocolRule& r) {
            r.engine == "bytech_mouse" ||
            r.engine == "bytech_8k" ||
            r.engine == "betop_24g" ||
+           r.engine == "cmedia_headset" ||
+           r.engine == "hecate_headset" ||
+           r.engine == "beken_passive" ||
+           r.engine == "airoha_race" ||
+           r.engine == "compx_split" ||
+           r.engine == "eightbitdo" ||
+           r.engine == "atk_bitmouse" ||
+           r.engine == "atk_holtek" ||
+           r.engine == "jbl_quantum" ||
+           r.engine == "jabra_gnp" ||
+           r.engine == "sxs_w910" ||
+           r.engine == "edifier_halo" ||
+           r.engine == "a4tech_bloody" ||
            r.vid == 0x25A7 || r.vid == 0x260D || r.vid == 0x320F;
 }
 
@@ -229,6 +257,78 @@ BtRadioDiag probe_bluetooth_radio_diag() {
     return d;
 }
 
+#ifdef BL_ENABLE_BLE_SIDECHANNEL
+bool has_paired_apple_audio_device() {
+    BLUETOOTH_FIND_RADIO_PARAMS rp{sizeof(BLUETOOTH_FIND_RADIO_PARAMS)};
+    HANDLE h_radio = nullptr;
+    HBLUETOOTH_RADIO_FIND rfind = BluetoothFindFirstRadio(&rp, &h_radio);
+    if (rfind) BluetoothFindRadioClose(rfind);
+
+    BLUETOOTH_DEVICE_SEARCH_PARAMS sp{};
+    sp.dwSize = sizeof(sp);
+    sp.fReturnAuthenticated = TRUE;
+    sp.fReturnRemembered = TRUE;
+    sp.fReturnConnected = TRUE;
+    sp.fReturnUnknown = FALSE;
+    sp.fIssueInquiry = FALSE;
+    sp.hRadio = h_radio;
+
+    bool found = false;
+    BLUETOOTH_DEVICE_INFO btdi{};
+    btdi.dwSize = sizeof(btdi);
+    HBLUETOOTH_DEVICE_FIND hfind = BluetoothFindFirstDevice(&sp, &btdi);
+    if (hfind) {
+        do {
+            std::string low = wide_to_utf8(btdi.szName);
+            for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (low.find("beats") != std::string::npos ||
+                low.find("airpods") != std::string::npos ||
+                low.find("powerbeats") != std::string::npos ||
+                low.find("solo") != std::string::npos) {
+                found = true;
+                break;
+            }
+        } while (BluetoothFindNextDevice(hfind, &btdi));
+        BluetoothFindDeviceClose(hfind);
+    }
+    if (h_radio) CloseHandle(h_radio);
+    return found;
+}
+#endif
+
+std::string make_hid_runtime_id(uint16_t vid, uint16_t pid,
+                                const std::string& container_id, bool multi_instance,
+                                uint16_t usage_page = 0, bool dual_role = false) {
+    char id_buf[80]{};
+    if (dual_role && usage_page != 0) {
+        if (multi_instance && !container_id.empty()) {
+            std::string short_cid = container_id.substr(0, 8);
+            std::snprintf(id_buf, sizeof(id_buf), "cfg:%04x:%04x:%04x#%s", vid, pid, usage_page, short_cid.c_str());
+        } else {
+            std::snprintf(id_buf, sizeof(id_buf), "cfg:%04x:%04x:%04x", vid, pid, usage_page);
+        }
+        return id_buf;
+    }
+    if (multi_instance && !container_id.empty()) {
+        std::string short_cid = container_id.substr(0, 8);
+        std::snprintf(id_buf, sizeof(id_buf), "cfg:%04x:%04x#%s", vid, pid, short_cid.c_str());
+    } else {
+        std::snprintf(id_buf, sizeof(id_buf), "cfg:%04x:%04x", vid, pid);
+    }
+    return id_buf;
+}
+
+bool is_dual_role_dongle(uint16_t vid, uint16_t pid) {
+    return vid == 0x0B05 && (pid == 0x1ACE || pid == 0x1AD0);
+}
+
+std::wstring trim_wide(std::wstring s) {
+    auto is_ws = [](wchar_t c) { return c == L' ' || c == L'\t' || c == L'\r' || c == L'\n'; };
+    while (!s.empty() && is_ws(s.front())) s.erase(s.begin());
+    while (!s.empty() && is_ws(s.back())) s.pop_back();
+    return s;
+}
+
 std::string build_developer_feedback_report(const std::vector<HidDeviceInfo>& unknown_hid,
                                             const std::vector<XInputControllerEntry>& unresolved_xinput,
                                             const SetupScanResult& scan_res,
@@ -354,12 +454,26 @@ SetupScanResult run_setup_scan(bool deep_probe,
     res.report_path = exe_dir + L"\\unknown_devices_report.txt";
     const std::wstring catalog_path = ensure_and_find_external_catalog();
 
+    // 0. 读取已保存的自定义设备显示名 ([alias])
+    res.aliases = load_device_aliases(res.cfg_path);
+
+    auto apply_alias = [&](SetupDeviceItem& item) {
+        item.default_name = item.name;
+        if (!item.device_id.empty()) {
+            auto it = res.aliases.find(item.device_id);
+            if (it != res.aliases.end() && !it->second.empty()) {
+                item.name = it->second;
+            }
+        }
+    };
+
     // 1. 蓝牙 + 原生无线 XInput
     providers::BluetoothProvider bt_provider;
     auto bt_devs = bt_provider.poll(false);
     for (const auto& d : bt_devs) {
         SetupDeviceItem item;
         item.state = SetupItemState::BuiltIn;
+        item.device_id = d.id;
         item.name = d.name;
         item.subtitle = zh
             ? (d.online ? L"蓝牙 HFP/BLE · 实时同步电量" : L"蓝牙 HFP/BLE · 离线 (上次已知电量)")
@@ -370,6 +484,7 @@ SetupScanResult run_setup_scan(bool deep_probe,
         item.percent = d.percent;
         item.online = d.online;
         item.charging = d.charging;
+        apply_alias(item);
         res.supported_items.push_back(std::move(item));
     }
 
@@ -378,6 +493,7 @@ SetupScanResult run_setup_scan(bool deep_probe,
     for (const auto& d : xi_devs) {
         SetupDeviceItem item;
         item.state = SetupItemState::BuiltIn;
+        item.device_id = d.id;
         item.name = d.name;
         item.subtitle = zh ? L"原生无线 XInput · 系统直接读电" : L"Native Wireless XInput · OS Battery";
         item.engine = "XInput";
@@ -386,6 +502,25 @@ SetupScanResult run_setup_scan(bool deep_probe,
         item.percent = d.percent;
         item.online = true;
         item.charging = d.charging;
+        apply_alias(item);
+        res.supported_items.push_back(std::move(item));
+    }
+
+    providers::UpsProvider ups_provider;
+    auto ups_devs = ups_provider.poll(false);
+    for (const auto& d : ups_devs) {
+        SetupDeviceItem item;
+        item.state = SetupItemState::BuiltIn;
+        item.device_id = d.id;
+        item.name = d.name;
+        item.subtitle = zh ? L"USB/HID UPS 不间断电源 · 系统直读" : L"USB/HID UPS · Native OS Battery";
+        item.engine = "UPS";
+        item.kind = DeviceKind::Generic;
+        item.connection = ConnectionType::Wireless24G;
+        item.percent = d.percent;
+        item.online = true;
+        item.charging = d.charging;
+        apply_alias(item);
         res.supported_items.push_back(std::move(item));
     }
 
@@ -400,8 +535,17 @@ SetupScanResult run_setup_scan(bool deep_probe,
 
     auto all_hid = HidDevice::enumerate(0, 0);
 
-    auto find_active_rule = [&](uint16_t vid, uint16_t pid, uint16_t up) -> const DeviceProtocolRule* {
-        for (const auto& r : res.active_rules) {
+    // 统计每个 VID:PID 连接了多少台独立物理接收器（用于同 VID:PID 多设备拆分，如黑武士4 + 八爪鱼4）
+    std::map<std::string, std::set<std::string>> vp_containers;
+    for (const auto& h : all_hid) {
+        if (is_non_peripheral_device(h) || h.vid == 0) continue;
+        char vp[16]{};
+        std::snprintf(vp, sizeof(vp), "%04X:%04X", h.vid, h.pid);
+        vp_containers[vp].insert(h.container_id);
+    }
+
+    auto find_active_rule_mut = [&](uint16_t vid, uint16_t pid, uint16_t up) -> DeviceProtocolRule* {
+        for (auto& r : res.active_rules) {
             if (!r.is_ble_sidechannel() && r.vid == vid &&
                 (r.pid == 0 || r.pid == pid) && (r.usage_page == 0 || r.usage_page == up)) {
                 return &r;
@@ -410,6 +554,7 @@ SetupScanResult run_setup_scan(bool deep_probe,
         return nullptr;
     };
 
+    std::set<std::string> handled_instances; // vp_key + "#" + container_id（允许同 VID:PID 多台物理接收器分别呈现）
     std::set<std::string> handled_vid_pid;
     std::set<std::string> skipped_wired_vp;
     std::set<std::string> seen_iface;
@@ -419,21 +564,44 @@ SetupScanResult run_setup_scan(bool deep_probe,
         if (is_non_peripheral_device(h)) continue;
         char vp_key[16]{};
         std::snprintf(vp_key, sizeof(vp_key), "%04X:%04X", h.vid, h.pid);
-        if (handled_vid_pid.contains(vp_key)) continue;
+        const bool dual_role = is_dual_role_dongle(h.vid, h.pid);
+        char up_suffix[12]{};
+        if (dual_role) std::snprintf(up_suffix, sizeof(up_suffix), ":%04X", h.usage_page);
+        std::string inst_key = std::string(vp_key) + "#" + h.container_id + up_suffix;
+        if (handled_instances.contains(inst_key)) continue;
 
+        const bool multi_inst = (vp_containers[vp_key].size() >= 2);
         bool matched_any_broad = false;
         for (const auto& cr : catalog_rules) {
             bool is_generic_compx = (cr.vid == 0);
             if (is_generic_compx && h.usage_page < 0xFF00) continue;
-            if (!cr.matches_device(h.vid, h.pid, h.usage_page, h.usage, h.product)) continue;
+            if (!cr.matches_device(h.vid, h.pid, h.usage_page, h.usage, h.product,
+                                   h.input_report_len, h.output_report_len)) {
+                continue;
+            }
 
             std::string prod = h.product.empty() ? cr.name : wide_to_utf8(h.product);
 
-            if (const auto* existing = find_active_rule(h.vid, h.pid, h.usage_page)) {
+            if (auto* existing = find_active_rule_mut(h.vid, h.pid, h.usage_page)) {
+                // 若旧版 devices.conf 用通用 hid_query/hid_feature，而新版协议库升级为专用 C++ 引擎，自动平滑升级并清空陈旧 tx/match 字段
+                const bool old_generic = (existing->engine == "hid_query" || existing->engine == "hid_feature");
+                const bool new_dedicated = (cr.engine != "hid_query" && cr.engine != "hid_feature" && cr.engine != "hid_passive");
+                if (old_generic && new_dedicated) {
+                    existing->engine = cr.engine;
+                    existing->product_contains.clear();
+                    existing->tx_bytes.clear();
+                    existing->tx2_bytes.clear();
+                    existing->match_pattern.clear();
+                    existing->match2_pattern.clear();
+                    existing->checksum.clear();
+                    res.config_dirty = true;
+                }
+                handled_instances.insert(inst_key);
                 handled_vid_pid.insert(vp_key);
                 auto qr = query_protocol_rule(*existing, h, false, false);
                 SetupDeviceItem item;
                 item.state = SetupItemState::ActiveRule;
+                item.device_id = make_hid_runtime_id(h.vid, h.pid, h.container_id, multi_inst, h.usage_page, dual_role);
                 std::string disp = !qr.device_name.empty()
                     ? qr.device_name
                     : (existing->name.empty() ? prod : existing->name);
@@ -446,13 +614,18 @@ SetupScanResult run_setup_scan(bool deep_probe,
                 item.percent = qr.percent;
                 item.charging = qr.charging;
                 item.subtitle = utf8_to_wide("2.4G · " + std::string(vp_key) + " · " + existing->engine);
+                apply_alias(item);
                 res.supported_items.push_back(std::move(item));
                 break;
             }
 
             DeviceProtocolRule custom = cr;
-            char cid[48]{};
-            std::snprintf(cid, sizeof(cid), "auto:%04x:%04x", h.vid, h.pid);
+            char cid[64]{};
+            if (dual_role) {
+                std::snprintf(cid, sizeof(cid), "auto:%04x:%04x:%04x", h.vid, h.pid, h.usage_page);
+            } else {
+                std::snprintf(cid, sizeof(cid), "auto:%04x:%04x", h.vid, h.pid);
+            }
             custom.id = cid;
             custom.vid = h.vid;
             custom.pid = h.pid;
@@ -460,6 +633,7 @@ SetupScanResult run_setup_scan(bool deep_probe,
             custom.pid_max = 0;
             custom.usage_page = h.usage_page;
             custom.usage = h.usage;
+            custom.product_contains.clear();
             if (!h.product.empty()) custom.name = prod;
 
             auto qr = query_protocol_rule(custom, h, false, is_generic_compx);
@@ -468,17 +642,21 @@ SetupScanResult run_setup_scan(bool deep_probe,
                 if (!is_generic_compx) matched_any_broad = true;
                 continue;
             }
-            if (qr.ok && !qr.device_name.empty()) {
+            if (!qr.device_name.empty() && (qr.ok || !multi_inst)) {
                 custom.name = qr.device_name;
             }
 
+            handled_instances.insert(inst_key);
             handled_vid_pid.insert(vp_key);
-            res.active_rules.push_back(custom);
-            ++res.added_count;
+            if (!find_active_rule_mut(h.vid, h.pid, h.usage_page)) {
+                res.active_rules.push_back(custom);
+                ++res.added_count;
+            }
 
             SetupDeviceItem item;
             item.state = SetupItemState::CatalogAdded;
-            item.name = utf8_to_wide(custom.name);
+            item.device_id = make_hid_runtime_id(h.vid, h.pid, h.container_id, multi_inst, h.usage_page, dual_role);
+            item.name = utf8_to_wide(!qr.device_name.empty() ? qr.device_name : custom.name);
             item.vid_pid = vp_key;
             item.engine = custom.engine;
             item.kind = custom.kind;
@@ -488,18 +666,22 @@ SetupScanResult run_setup_scan(bool deep_probe,
             item.charging = qr.charging;
             item.subtitle = utf8_to_wide("2.4G · " + std::string(vp_key) + " · " + custom.engine) +
                             (qr.ok ? L"" : (zh ? L" · 唤醒后可见" : L" · Wake to read"));
+            apply_alias(item);
             res.supported_items.push_back(std::move(item));
             break;
         }
 
-        if (!handled_vid_pid.contains(vp_key) && matched_any_broad) {
+        if (!handled_instances.contains(inst_key) && matched_any_broad) {
             skipped_wired_vp.insert(vp_key);
         }
     }
 
-    auto handle_probe_hit = [&](const std::string& vp_key, const AutoProbeMatch& probe) {
+    auto handle_probe_hit = [&](const std::string& vp_key, const HidDeviceInfo& h, const AutoProbeMatch& probe) {
+        handled_instances.insert(vp_key + "#" + h.container_id);
         handled_vid_pid.insert(vp_key);
+        const bool multi_inst = (vp_containers[vp_key].size() >= 2);
         SetupDeviceItem item;
+        item.device_id = make_hid_runtime_id(h.vid, h.pid, h.container_id, multi_inst);
         item.name = utf8_to_wide(probe.synthesized_rule.name);
         item.vid_pid = vp_key;
         item.engine = probe.synthesized_rule.engine;
@@ -518,6 +700,7 @@ SetupScanResult run_setup_scan(bool deep_probe,
         item.subtitle = utf8_to_wide(vp_key + " · " + probe.synthesized_rule.engine +
                                      " (" + probe.match_reason + ") · ") +
                         (zh ? L"实测 " : L"Live ") + pct_str;
+        apply_alias(item);
 
         bool accept_now = auto_accept_probed && (probe.strong_verified || deep_probe);
         if (accept_now) {
@@ -539,11 +722,14 @@ SetupScanResult run_setup_scan(bool deep_probe,
         if (handled_vid_pid.contains(vp_key) || skipped_wired_vp.contains(vp_key)) continue;
         if (!has_standard_hid_battery_cap(h.path)) continue;
 
-        if (const auto* existing = find_active_rule(h.vid, h.pid, h.usage_page)) {
+        if (const auto* existing = find_active_rule_mut(h.vid, h.pid, h.usage_page)) {
+            handled_instances.insert(std::string(vp_key) + "#" + h.container_id);
             handled_vid_pid.insert(vp_key);
+            const bool multi_inst = (vp_containers[vp_key].size() >= 2);
             auto qr = query_protocol_rule(*existing, h, false, false);
             SetupDeviceItem item;
             item.state = SetupItemState::ActiveRule;
+            item.device_id = make_hid_runtime_id(h.vid, h.pid, h.container_id, multi_inst);
             item.name = utf8_to_wide(existing->name.empty() ? "Standard HID Battery" : existing->name);
             item.vid_pid = vp_key;
             item.engine = existing->engine;
@@ -552,13 +738,14 @@ SetupScanResult run_setup_scan(bool deep_probe,
             item.percent = qr.percent;
             item.charging = qr.charging;
             item.subtitle = utf8_to_wide("2.4G · " + std::string(vp_key) + " · hid_std_batt");
+            apply_alias(item);
             res.supported_items.push_back(std::move(item));
             continue;
         }
 
         auto probe = auto_probe_unlisted_hid(h, false, false);
         if (probe.matched) {
-            handle_probe_hit(vp_key, probe);
+            handle_probe_hit(vp_key, h, probe);
         }
     }
 
@@ -590,11 +777,14 @@ SetupScanResult run_setup_scan(bool deep_probe,
         std::snprintf(ikey, sizeof(ikey), "%s:%04X:%04X", vp_key, h.usage_page, h.usage);
         if (!seen_iface.insert(ikey).second) continue;
 
-        if (const auto* existing = find_active_rule(h.vid, h.pid, h.usage_page)) {
+        if (const auto* existing = find_active_rule_mut(h.vid, h.pid, h.usage_page)) {
+            handled_instances.insert(std::string(vp_key) + "#" + h.container_id);
             handled_vid_pid.insert(vp_key);
+            const bool multi_inst = (vp_containers[vp_key].size() >= 2);
             auto qr = query_protocol_rule(*existing, h, false, false);
             SetupDeviceItem item;
             item.state = SetupItemState::ActiveRule;
+            item.device_id = make_hid_runtime_id(h.vid, h.pid, h.container_id, multi_inst);
             item.name = utf8_to_wide(existing->name.empty() ? prod : existing->name);
             item.vid_pid = vp_key;
             item.engine = existing->engine;
@@ -603,6 +793,7 @@ SetupScanResult run_setup_scan(bool deep_probe,
             item.percent = qr.percent;
             item.charging = qr.charging;
             item.subtitle = utf8_to_wide("2.4G · " + std::string(vp_key) + " · " + existing->engine);
+            apply_alias(item);
             res.supported_items.push_back(std::move(item));
             continue;
         }
@@ -617,7 +808,7 @@ SetupScanResult run_setup_scan(bool deep_probe,
 
         auto probe = auto_probe_unlisted_hid(h, false, deep_probe);
         if (probe.matched) {
-            handle_probe_hit(vp_key, probe);
+            handle_probe_hit(vp_key, h, probe);
         }
     }
 
@@ -650,8 +841,69 @@ SetupScanResult run_setup_scan(bool deep_probe,
     bool ble_sidechannel_found = false;
 #ifdef BL_ENABLE_BLE_SIDECHANNEL
     auto ble_matches = providers::scan_ble_sidechannel_gamepads(3400, false);
+    const bool paired_apple_audio = has_paired_apple_audio_device();
     std::set<uint64_t> seen_ble_addrs;
+    std::set<uint16_t> seen_apple_models;
     for (const auto& bm : ble_matches) {
+        if (bm.engine == "ble_apple" && bm.model_id != 0) {
+            seen_apple_models.insert(bm.model_id);
+            char rid[32]{};
+            std::snprintf(rid, sizeof(rid), "ble_apple:%04x", bm.model_id);
+
+            bool already = false;
+            std::string existing_name = bm.name;
+            for (const auto& ar : res.active_rules) {
+                if (ar.engine == "ble_apple" && ar.pid == bm.model_id) {
+                    already = true;
+                    if (!ar.name.empty()) existing_name = ar.name;
+                    break;
+                }
+            }
+
+            DeviceProtocolRule rule;
+            rule.id = rid;
+            rule.name = existing_name;
+            rule.kind = DeviceKind::Headset;
+            rule.vid = 0x004C;
+            rule.pid = bm.model_id;
+            rule.engine = "ble_apple";
+            rule.xinput_gate = false;
+
+            SetupDeviceItem item;
+            item.device_id = rid;
+            item.name = utf8_to_wide(existing_name);
+            item.engine = "ble_apple";
+            item.kind = DeviceKind::Headset;
+            item.connection = ConnectionType::Bluetooth;
+            item.online = true;
+            item.percent = bm.percent;
+            item.charging = bm.charging;
+            item.strong_verified = paired_apple_audio;
+            item.pending_rule = rule;
+
+            char mhex[8]{};
+            std::snprintf(mhex, sizeof(mhex), "%04X", bm.model_id);
+            item.subtitle = zh
+                ? (L"Apple BLE 广播 · 0x" + utf8_to_wide(mhex) + L" · 实测 " + std::to_wstring(bm.percent) + L"%")
+                : (L"Apple BLE Adv · 0x" + utf8_to_wide(mhex) + L" · Live " + std::to_wstring(bm.percent) + L"%");
+            apply_alias(item);
+
+            if (already) {
+                item.state = SetupItemState::ActiveRule;
+                res.supported_items.push_back(std::move(item));
+            } else if (paired_apple_audio || auto_accept_probed) {
+                item.state = SetupItemState::CatalogAdded;
+                res.active_rules.push_back(std::move(rule));
+                ++res.added_count;
+                res.supported_items.push_back(std::move(item));
+            } else {
+                // 未在本机蓝牙配对列表中找到同名 Apple/Beats 时，放入待确认区防邻居设备误加
+                item.state = SetupItemState::PendingConfirm;
+                res.pending_items.push_back(std::move(item));
+            }
+            continue;
+        }
+
         ble_sidechannel_found = true;
         seen_ble_addrs.insert(bm.ble_addr);
 
@@ -664,17 +916,20 @@ SetupScanResult run_setup_scan(bool deep_probe,
                       static_cast<unsigned>((bm.ble_addr >> 8) & 0xFF),
                       static_cast<unsigned>(bm.ble_addr & 0xFF));
 
+        char rid[48]{};
+        std::snprintf(rid, sizeof(rid), "ble:%012llx", static_cast<unsigned long long>(bm.ble_addr));
+        std::string dev_id = rid;
+
         bool already = false;
         for (const auto& ar : res.active_rules) {
-            if (ar.is_ble_sidechannel() && ar.ble_addr == bm.ble_addr) {
+            if (ar.is_ble_sidechannel() && ar.engine != "ble_apple" && ar.ble_addr == bm.ble_addr) {
                 already = true;
+                dev_id = ar.id;
                 break;
             }
         }
         if (!already) {
             DeviceProtocolRule rule;
-            char rid[48]{};
-            std::snprintf(rid, sizeof(rid), "ble:%012llx", static_cast<unsigned long long>(bm.ble_addr));
             rule.id = rid;
             rule.name = bm.name;
             rule.kind = DeviceKind::Gamepad;
@@ -687,6 +942,7 @@ SetupScanResult run_setup_scan(bool deep_probe,
 
         SetupDeviceItem item;
         item.state = already ? SetupItemState::ActiveRule : SetupItemState::CatalogAdded;
+        item.device_id = dev_id;
         item.name = utf8_to_wide(bm.name);
         item.subtitle = utf8_to_wide("2.4G + BLE · " + std::string(mac_str) + " · " + bm.engine);
         item.engine = bm.engine;
@@ -695,13 +951,31 @@ SetupScanResult run_setup_scan(bool deep_probe,
         item.online = true;
         item.percent = bm.percent;
         item.charging = bm.charging;
+        apply_alias(item);
         res.supported_items.push_back(std::move(item));
     }
-    // 展示已配置但当前离线/休眠的 BLE 侧信道规则
+    // 展示已配置但当前离线/休眠的 BLE 侧信道与 Apple BLE 规则
     for (const auto& ar : res.active_rules) {
-        if (ar.is_ble_sidechannel() && !seen_ble_addrs.contains(ar.ble_addr)) {
+        if (!ar.is_ble_sidechannel()) continue;
+        if (ar.engine == "ble_apple") {
+            if (seen_apple_models.contains(ar.pid)) continue;
             SetupDeviceItem item;
             item.state = SetupItemState::ActiveRule;
+            item.device_id = ar.id;
+            item.name = utf8_to_wide(ar.name.empty() ? "Apple/Beats Headset" : ar.name);
+            item.subtitle = zh ? L"Apple BLE 广播 · 已配置 (待广播/离线)" : L"Apple BLE Adv · Configured (Offline)";
+            item.engine = ar.engine;
+            item.kind = DeviceKind::Headset;
+            item.connection = ConnectionType::Bluetooth;
+            item.online = false;
+            apply_alias(item);
+            res.supported_items.push_back(std::move(item));
+            continue;
+        }
+        if (!seen_ble_addrs.contains(ar.ble_addr)) {
+            SetupDeviceItem item;
+            item.state = SetupItemState::ActiveRule;
+            item.device_id = ar.id;
             item.name = utf8_to_wide(ar.name.empty() ? "BLE Side-Channel Gamepad" : ar.name);
             item.subtitle = utf8_to_wide("2.4G + BLE · " + ar.engine) +
                             (zh ? L" · 已配置 (休眠/离线)" : L" · Configured (Asleep/Offline)");
@@ -709,6 +983,7 @@ SetupScanResult run_setup_scan(bool deep_probe,
             item.kind = ar.kind;
             item.connection = ConnectionType::Wireless24G;
             item.online = false;
+            apply_alias(item);
             res.supported_items.push_back(std::move(item));
         }
     }
@@ -736,16 +1011,18 @@ SetupScanResult run_setup_scan(bool deep_probe,
     return res;
 }
 
-bool save_and_notify_setup_config(SetupScanResult& res, bool zh) {
+bool save_and_notify_setup_config(SetupScanResult& res, bool zh, bool force_save) {
     bool saved = false;
-    if (res.added_count > 0 || GetFileAttributesW(res.cfg_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    if (force_save || res.added_count > 0 || res.config_dirty ||
+        GetFileAttributesW(res.cfg_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
         std::string hdr = zh
             ? "# BatteryLite 本机专属精简设备配置（由 BatteryLite-Setup.exe 自动生成）\n"
-              "# 仅包含当前电脑实际命中的 2.4G 外设协议，避免冗余扫描，保持极低内存占用。"
+              "# 仅包含当前电脑实际命中的外设协议与自定义名称，避免冗余扫描，保持极低内存占用。"
             : "# BatteryLite personalized device config (auto-generated by BatteryLite-Setup.exe)\n"
-              "# Contains only 2.4G protocols matched on this PC to keep background RAM minimal.";
-        saved = save_protocol_rules(res.cfg_path, res.active_rules, hdr);
+              "# Contains only matched device protocols & custom aliases to keep background RAM minimal.";
+        saved = save_protocol_rules(res.cfg_path, res.active_rules, hdr, &res.aliases);
         res.config_saved = saved;
+        if (saved) res.config_dirty = false;
     }
 
     if (!res.unknown_hid.empty() && !res.feedback_report.empty()) {
@@ -766,6 +1043,25 @@ bool save_and_notify_setup_config(SetupScanResult& res, bool zh) {
         res.notified_running_app = false;
     }
     return saved;
+}
+
+bool rename_supported_item(SetupScanResult& res, size_t item_idx, const std::wstring& new_name, bool zh) {
+    if (item_idx >= res.supported_items.size()) return false;
+    auto& item = res.supported_items[item_idx];
+    if (item.device_id.empty()) return false;
+
+    std::wstring clean = trim_wide(new_name);
+    if (clean.size() > 48) clean.resize(48);
+
+    if (clean.empty() || clean == item.default_name) {
+        res.aliases.erase(item.device_id);
+        item.name = item.default_name;
+    } else {
+        res.aliases[item.device_id] = clean;
+        item.name = clean;
+    }
+    res.config_dirty = true;
+    return save_and_notify_setup_config(res, zh, /*force_save=*/true);
 }
 
 bool confirm_pending_item(SetupScanResult& res, size_t pending_idx, bool accept, bool zh) {

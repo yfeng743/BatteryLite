@@ -488,10 +488,11 @@ void ContextMenu::render_layered(bool reposition) {
     bmi.bmiHeader.biCompression = BI_RGB;
 
     void* bits = nullptr;
-    HBITMAP dib = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (!dib) {
-        DeleteDC(mem_dc);
-        ReleaseDC(nullptr, screen_dc);
+    HBITMAP dib = mem_dc ? CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
+    if (!dib || !mem_dc) {
+        if (dib) DeleteObject(dib);
+        if (mem_dc) DeleteDC(mem_dc);
+        if (screen_dc) ReleaseDC(nullptr, screen_dc);
         return;
     }
     HGDIOBJ old_bmp = SelectObject(mem_dc, dib);
